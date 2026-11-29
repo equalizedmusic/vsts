@@ -26,7 +26,7 @@ site; quem baixa pelo site recebe a última oficial. Preço e oferta: no site.
 | [ALIGN](instrumentos/align/README.md) | Fase kick/baixo | 0.3.5 | grátis |
 | [BAREBASS](instrumentos/barebass/README.md) | Synth de baixo | 0.4.5 | grátis |
 | [CURVA](instrumentos/curva/README.md) | Monitor de volume (Fletcher-Munson / ISO 226) | 0.2.3 | grátis (com licença) |
-| [STOMPBOX](instrumentos/stompbox/README.md) | Pedalboard de guitarra | 0.2.3 | à venda |
+| [STOMPBOX](instrumentos/stompbox/README.md) | Pedalboard de guitarra | 0.3.0 | à venda |
 | [QUIMERA](instrumentos/quimera/README.md) | Synth wavetable | 0.5.3 | à venda |
 | [LIMÃO](instrumentos/limao/README.md) | Bassline ácido | 0.6.4 | à venda |
 | [MERCÚRIO](instrumentos/mercurio/README.md) | Synth FM | 0.6.3 | à venda |
@@ -75,7 +75,7 @@ ordem de uso: VASSOURA limpa → RODO nivela → ESPANADOR organiza → MAESTRO 
 
 | Prévia | Plugin | O que é |
 |---|---|---|
-| [<img src="https://insidestudiosp.com.br/img/stompbox.webp" width="240" alt="STOMPBOX">](instrumentos/stompbox/README.md) | [STOMPBOX](instrumentos/stompbox/README.md) | Pedalboard: até 10 pedais em série (compressor, overdrives, distorção, fuzz, wah, phaser, chorus, delay BBD/fita, reverb, pitch), 5 amps e caixa microfonada, NOISE GATE e afinador; 24 presets |
+| [<img src="https://insidestudiosp.com.br/img/stompbox.webp" width="240" alt="STOMPBOX">](instrumentos/stompbox/README.md) | [STOMPBOX](instrumentos/stompbox/README.md) | Pedalboard: até 10 pedais em série (compressor, overdrives com diodos, distorção, dois fuzz incl. o sustain de 4 transistores MAMMOTH, wah, phaser, chorus, delay BBD/fita, reverb, pitch com HARMONY), 5 amps resolvidos válvula por válvula e caixa microfonada (4x12 com IR real), NOISE GATE e afinador; 25 presets |
 
 ## SÉRIE CRIATIVO
 
