@@ -1,4 +1,22 @@
-== build/shot_curva_artefacts/Release/shot_curva
-CURVA: ok
-total 1480
--rw-r--r--  1 runner  staff  756363 Nov 22 12:17 CURVA.png
+== build/shot_stompbox_artefacts/Release/shot_stompbox
+STOMPBOX-PEDAIS-1: ok
+STOMPBOX-PEDAIS-2: ok
+STOMPBOX-AMP-1: ok
+STOMPBOX-AMP-2: ok
+STOMPBOX-AMP-3: ok
+STOMPBOX-AMP-4: ok
+STOMPBOX-AMP-5: ok
+STOMPBOX-AMP-OFF: ok
+STOMPBOX-TUNER: ok
+STOMPBOX: ok
+total 14208
+-rw-r--r--  1 runner  staff   273689 Nov 29 20:14 STOMPBOX-AMP-1.png
+-rw-r--r--  1 runner  staff   294647 Nov 29 20:14 STOMPBOX-AMP-2.png
+-rw-r--r--  1 runner  staff   275029 Nov 29 20:14 STOMPBOX-AMP-3.png
+-rw-r--r--  1 runner  staff   276373 Nov 29 20:14 STOMPBOX-AMP-4.png
+-rw-r--r--  1 runner  staff   259498 Nov 29 20:14 STOMPBOX-AMP-5.png
+-rw-r--r--  1 runner  staff   249814 Nov 29 20:14 STOMPBOX-AMP-OFF.png
+-rw-r--r--  1 runner  staff  1486976 Nov 29 20:14 STOMPBOX-PEDAIS-1.png
+-rw-r--r--  1 runner  staff  1513248 Nov 29 20:14 STOMPBOX-PEDAIS-2.png
+-rw-r--r--  1 runner  staff  1110923 Nov 29 20:14 STOMPBOX-TUNER.png
+-rw-r--r--  1 runner  staff  1512882 Nov 29 20:14 STOMPBOX.png
