@@ -1,0 +1,9 @@
+dist
+dist/VST3
+dist/AU
+dist-stompbox
+dist-stompbox/VST3
+dist-stompbox/VST3/STOMPBOX.vst3
+dist-stompbox/AU
+dist-stompbox/AU/STOMPBOX.component
+-rw-r--r--@ 1 runner  staff  10819891 Nov 29 20:18 InsideStudioSP-Stompbox-mac.dmg
