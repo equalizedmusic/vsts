@@ -25,14 +25,17 @@ Para lançar uma versão nova, escreva a seção nova AQUI EM CIMA, no mesmo com
   volta, e os dois diodos do par não são idênticos, como num pedal real. No HUMP o capacitor da realimentação faz o
   agudo clipar menos que o grave, o que deixa o overdrive mais macio. O drive ganha o 2º harmônico que faltava e
   responde mais à palhetada. O nível de cada pedal continua o mesmo.
-- **AMP mais vivo:** a polarização de cada válvula do pré agora se move com a nota forte (a grade puxa corrente e
-  carrega o capacitor de acoplamento). A nota abre e o amp "engasga" de leve no talo, como um amp de verdade. O power
-  agora conversa com o falante: o pico da ressonância do cone (o "tum" do palm mute) e a subida dos agudos da bobina,
-  mais forte nos amps com pouca realimentação, como o CHIME 30.
-- **CAB mais real:** a resposta da caixa passou de 9 para 16 ms e ganhou o que uma curva de frequência sozinha não
-  tem: os outros falantes da caixa chegando ao microfone um pouco depois (o pente de médios do 4x12), a onda de trás
-  da caixa aberta voltando da parede, as ressonâncias de dentro da caixa e os vales onde o cone quebra. O volume
-  continua o mesmo.
+- **AMP válvula por válvula.** O pré agora calcula cada 12AX7 do circuito: a curva da válvula, o resistor de placa e
+  a fonte de cada estágio. Na nota forte a grade puxa corrente e carrega o capacitor de acoplamento, então a nota abre e
+  o amp "engasga" de leve no talo, como um amp de verdade. O power virou um push-pull de verdade (6L6 ou EL34, conforme
+  o modelo; o CHIME 30 em classe A) passando pelo transformador de saída, com a realimentação que o PRESENCE ajusta e a
+  fonte que cede quando você bate forte (o sag). O power também conversa com o falante: o pico da ressonância do cone
+  (o "tum" do palm mute) e a subida dos agudos da bobina, mais forte nos amps com pouca realimentação.
+- **CAB 4x12 com a resposta gravada de uma caixa real** (Vintage 30 com SM57, gravação de domínio público). MIC POS e
+  MIC DIST movem o microfone a partir da posição gravada. As caixas 1x12 e 2x12 seguem calculadas, agora com 21 ms de
+  resposta e o que uma curva de frequência sozinha não tem: os outros falantes chegando ao microfone um pouco depois, a
+  onda de trás da caixa aberta voltando da parede, as ressonâncias de dentro da caixa e os vales onde o cone quebra.
+- O amp novo pede mais processamento: um preset comum usa cerca do dobro de CPU da versão anterior.
 - Os presets antigos continuam no mesmo volume. O timbre dos drives, do amp e do cab muda como descrito acima.
 
 ## 0.2.3 — 2026-11-26
