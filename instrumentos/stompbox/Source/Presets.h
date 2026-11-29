@@ -20,7 +20,8 @@ struct Preset
     float inDb, outDb;
 };
 
-// tipos: 1 SQUASH, 2 HUMP, 3 CLEARCUT, 4 GRIT, 5 WOOLLY, 6 QUACK, 7 SWIRL, 8 TIDE, 9 ECHO, 10 HALO, 11 BENDER
+// tipos: 1 SQUASH, 2 HUMP, 3 CLEARCUT, 4 GRIT, 5 WOOLLY, 6 QUACK, 7 SWIRL, 8 TIDE, 9 ECHO, 10 HALO, 11 BENDER, 12 MAMMOTH
+// BENDER chave: 0 WHAMMY, 1 DETUNE, 2 HARMONY
 // amps: 0 BLONDE 65, 1 CHIME 30, 2 PLEX 68, 3 CITRUS, 4 IRON HG; canal 0 CLEAN, 1 DIRTY; cab 0 1x12 OPEN, 1 2x12, 2 4x12; mic 0 DYN, 1 RIBBON
 inline const std::vector<Preset>& presetsFabrica()
 {
@@ -200,6 +201,23 @@ inline const std::vector<Preset>& presetsFabrica()
               { 1, true,  { 5.0f, 4.0f, 6.0f, 5.0f }, 0 },
               { 10, true, { 4.0f, 6.0f, 2.0f, 0.0f }, 0 } },
           1, 0, { 5.5f, 4.5f, 5.0f, 6.5f, 5.0f, 6.0f }, true, 1, 0, 3.0f, 2.0f, -90.0f, 0.0f, -4.6f },
+
+        // 0.3.0 — J Mascis (Dinosaur Jr.): fuzz de sustain de 4 transistores no talo, médio cavado, num limpo alto;
+        // o drive verde à mão para empurrar o solo, mola leve
+        { "J MASKIS", {
+              { 2, false, { 2.0f, 7.0f, 6.0f, 0.0f }, 0 },
+              { 12, true, { 6.0f, 6.0f, 8.5f, 0.0f }, 0 },
+              { 10, true, { 3.0f, 5.0f, 1.5f, 0.0f }, 0 } },
+          0, 0, { 5.0f, 5.5f, 5.0f, 6.0f, 5.0f, 7.0f }, true, 2, 0, 3.0f, 2.0f, -60.0f, 0.0f, -9.8f },
+
+        // 0.3.0 — Thin Lizzy: as duas guitarras em terça (BENDER em HARMONY, terça maior no bico), drive verde num
+        // britânico sujo, eco curto e plate
+        { "THIN LIZZI", {
+              { 11, true, { 10.0f, 2.9f, 7.0f, 0.0f }, 2 },
+              { 2, true,  { 3.5f, 6.5f, 5.5f, 0.0f }, 0 },
+              { 9, true,  { 3.5f, 2.5f, 2.0f, 1.5f }, 0 },
+              { 10, true, { 4.0f, 5.0f, 1.5f, 1.5f }, 1 } },
+          2, 1, { 6.0f, 5.0f, 6.5f, 6.0f, 5.5f, 6.5f }, true, 2, 0, 3.0f, 2.0f, -62.0f, 0.0f, -2.9f },
     };
     return p;
 }

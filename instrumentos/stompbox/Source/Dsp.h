@@ -246,7 +246,7 @@ struct TrilhoOS
 // --------------------------------------------------------------------------------------------------------------
 // pedais
 
-enum Tipo { Vazio = 0, Squash, Hump, Clearcut, Grit, Woolly, Quack, Swirl, Tide, Echo, Halo, Bender, numTipos };
+enum Tipo { Vazio = 0, Squash, Hump, Clearcut, Grit, Woolly, Quack, Swirl, Tide, Echo, Halo, Bender, Mammoth, numTipos };   // tipo novo SÓ no fim (presets e automação guardam o número)
 
 // BENDER: intervalos do SHIFT (no bico do pedal), em semitons
 inline int benderSemitons (float k)
@@ -258,6 +258,14 @@ inline const char* benderNome (float k)
 {
     static const char* n[] = { "-2 OCT", "-1 OCT", "-5TH", "+4TH", "+5TH", "+1 OCT", "+2 OCT" };
     return n[std::min (6, (int) (std::min (1.0f, std::max (0.0f, k)) * 6.999f))];
+}
+// HARMONY: o som original fica e a voz harmônica vai do intervalo do calcanhar (a) ao do bico (b); o SHIFT escolhe o par
+struct ParHarmonia { int a, b; const char* nome; };
+inline const ParHarmonia& benderHarmonia (float k)
+{
+    static const ParHarmonia p[] = { { -12, 12, "-OCT/+OCT" }, { -7, -5, "-5TH/-4TH" }, { 3, 4, "+m3/+M3" }, { 4, 5, "+M3/+4TH" },
+                                     { 5, 7, "+4TH/+5TH" }, { 7, 9, "+5TH/+6TH" }, { 7, 12, "+5TH/+OCT" } };
+    return p[std::min (6, (int) (std::min (1.0f, std::max (0.0f, k)) * 6.999f))];
 }
 
 struct Ctl          // o que o processador manda para cada pedal a cada bloco
@@ -510,6 +518,58 @@ struct WoollyCore
 };
 using WoollyPedal = Dual<WoollyCore>;
 
+// ---- MAMMOTH: fuzz de sustain de 4 transistores (o circuito aberto clássico "pi", esquema da GGG). VOLUME, TONE, SUSTAIN;
+// chave MIDS SCOOP/FLAT.
+// Q1: estágio de entrada, o SUSTAIN dá o ganho dele. Q2 e Q3: dois estágios de clipagem IGUAIS em cascata, cada um com
+// o par de 1N4148 entre coletor e base (na realimentação: joelho macio, mas dois seguidos viram a "parede" quadrada) e
+// 470 pF na mesma realimentação (passa-baixa de ~3,4 kHz por estágio: tira a areia do fuzz). Acoplamento de 100 nF entre
+// estágios (~70 Hz). Tom passivo: passa-baixa 39k/10 nF (408 Hz) e passa-alta 22k/4 nF (1,8 kHz) misturados pelo pot;
+// no meio dá o vale de ~-9 dB em ~900 Hz (o médio cavado). Q4 recupera o nível que o tom tira. FLAT devolve o médio.
+struct MammothCore
+{
+    double fs = 48000; Oversampler os; TrilhoOS tr; OnePole hpIn, hp2, hp3, lp2, lp3, pos2, pos3, toneLp, toneHp; Biquad meio; DcBlock dc, dc2;
+    Ramp vol, sus, tone; int modo = 0;
+    void prepare (double s, int f)
+    {
+        fs = s; os.fator = f; tr.prepare (f); const double fo = fs * f;
+        hpIn.set (25, fo); hp2.set (70, fo); hp3.set (70, fo);
+        lp2.set (1.0 / (2 * pi * 100e3 * 470e-12), fo); lp3.set (1.0 / (2 * pi * 100e3 * 470e-12), fo);
+        pos2.set (9000, fo); pos3.set (9000, fo);
+        toneLp.set (1.0 / (2 * pi * 39e3 * 10e-9), fs); toneHp.set (1.0 / (2 * pi * 22e3 * 4e-9), fs);
+        const double w = Biquad::w0 (900, fs), al = std::sin (w) / (2 * 0.6);   // passa-banda de ganho 1 no centro (RBJ)
+        meio.norm (al, 0, -al, 1 + al, -2 * std::cos (w), 1 - al);
+        dc.set (fo); dc2.set (fs); reset();
+    }
+    void reset() { os.reset(); tr.reset(); hpIn.reset(); hp2.reset(); hp3.reset(); lp2.reset(); lp3.reset(); pos2.reset(); pos3.reset(); toneLp.reset(); toneHp.reset(); meio.reset(); dc.reset(); dc2.reset(); }
+    void set (const Ctl& c) { vol.set (dbToGain (lerp (-30.0f, 8.0f, c.k[0]))); tone.set (c.k[1]); sus.set (c.k[2]); modo = c.sw; }
+    // um estágio Q2/Q3: transistor inversor com os diodos coletor-base. O transistor puxa um pouco mais de um lado
+    // (assimetria leve: um traço de 2º harmônico).
+    static float estagio (float u) { return u > 0.0f ? 0.58f * tanhA (u / 0.58f) : -0.64f * clip2 (-u / 0.64f); }
+    void process (float* x, int n)
+    {
+        const float v = vol.next(), t = tone.next(), su = sus.next();
+        const float g1 = dbToGain (lerp (-8.0f, 26.0f, su * (2.0f - su)));   // Q1 + SUSTAIN (pot log no circuito)
+        constexpr float G = 28.0f;                                           // ganho de Q2 e de Q3 (~29 dB cada)
+        const int m = os.up (x, n);
+        for (int i = 0; i < m; ++i)
+        {
+            float s = hpIn.hp (os.buf[i]) * g1;
+            s = pos2.lp (estagio (lp2.lp (hp2.hp (s)) * G));
+            s = pos3.lp (estagio (lp3.lp (hp3.hp (s)) * G));
+            os.buf[i] = dc.process (s);
+        }
+        os.down (x, n);
+        const float fl = modo == 1 ? 0.42f : 0.0f;
+        for (int i = 0; i < n; ++i)
+        {
+            const float y = (1.0f - t) * toneLp.lp (x[i]) + t * toneHp.hp (x[i]) + fl * meio.process (x[i]);
+            x[i] = dc2.process (y) * v;   // Q4: recupera o que o tom tira
+        }
+        tr.process (x, n);
+    }
+};
+using MammothPedal = Dual<MammothCore>;
+
 // ---- QUACK: wah Cry Baby. PEDAL (no AUTO, a sensibilidade), Q, RANGE; chave PEDAL/AUTO.
 // Passa-banda ressonante (o indutor) de ~350 Hz no calcanhar a ~2,2 kHz no bico, Q de 4 a 10, e o grave que o
 // indutor deixa passar por baixo. Coeficientes refeitos a cada 4 amostras (sem tan/pow por amostra).
@@ -584,12 +644,20 @@ struct SwirlCore
 using SwirlPedal = Dual<SwirlCore>;
 
 // ---- TIDE: chorus/vibrato de BBD (abre para estéreo). RATE, DEPTH, MIX; chave CHORUS/VIBRATO
+// 0.3.0: os filtros do BBD como no circuito (CE-2/MN3007): passa-baixa de 2 polos ANTES da linha (anti-alias do relógio)
+// e outro DEPOIS (reconstrução), em ~8–9 kHz, e a saturação macia do próprio BBD. Antes era só 1 polo em 6,5 kHz na saída.
 struct TidePedal : Pedal
 {
-    double fs = 48000; DelayLine dl[2]; OnePole lp[2]; float ph = 0; Ramp rate, depth, mix;
+    double fs = 48000; DelayLine dl[2]; Biquad aa[2], rec[2]; float ph = 0; Ramp rate, depth, mix;
     bool tornaEstereo() const override { return true; }
-    void prepare (double f, int) override { fs = f; for (auto& d : dl) d.alloc ((int) (0.04 * fs)); for (auto& l : lp) l.set (6500, fs); reset(); }
-    void reset() override { for (auto& d : dl) d.reset(); for (auto& l : lp) l.reset(); }
+    void prepare (double f, int) override
+    {
+        fs = f; for (auto& d : dl) d.alloc ((int) (0.04 * fs));
+        for (int k = 0; k < 2; ++k) { aa[k].lowPass (9000, 0.62, fs); rec[k].lowPass (8000, 0.62, fs); }
+        reset();
+    }
+    void reset() override { for (auto& d : dl) d.reset(); for (int k = 0; k < 2; ++k) { aa[k].reset(); rec[k].reset(); } }
+    static float bbd (float x) { return 1.4f * tanhA (x / 1.4f); }
     void process (float* L, float* R, int n, bool& st, const Ctl& c) override
     {
         rate.set (c.k[0]); depth.set (c.k[1]); mix.set (c.k[2]);
@@ -603,9 +671,9 @@ struct TidePedal : Pedal
             const float inL = L[i], inR = st ? R[i] : L[i];
             ph += inc; if (ph >= 1.0f) ph -= 1.0f;
             const float tri = ph < 0.5f ? ph * 4.0f - 1.0f : 3.0f - ph * 4.0f;
-            dl[0].push (inL); dl[1].push (inR);
-            const float wl = lp[0].lp (dl[0].read (centro + prof * tri));
-            const float wr = lp[1].lp (dl[1].read (centro - prof * tri));
+            dl[0].push (bbd (aa[0].process (inL))); dl[1].push (bbd (aa[1].process (inR)));
+            const float wl = rec[0].process (dl[0].read (centro + prof * tri));
+            const float wr = rec[1].process (dl[1].read (centro - prof * tri));
             if (modo == 0) { L[i] = inL * (1.0f - 0.5f * m) + wl * m * 0.85f; R[i] = inR * (1.0f - 0.5f * m) + wr * m * 0.85f; }
             else { L[i] = inL * (1.0f - m) + wl * m; R[i] = inR * (1.0f - m) + wr * m; }
         }
@@ -658,7 +726,11 @@ struct HaloPedal : Pedal
     double fs = 48000;
     DelayLine pre, apIn[4], tankAp1[2], tankD1[2], tankAp2[2], tankD2[2];   // plate / hall: tanque de Dattorro
     OnePole bw, damp[2]; float tankFb[2] {}; float lfo = 0;
-    DelayLine molaD[2]; float molaAp[2][12] {}, molaApX[2][12] {}; OnePole molaLp[2], molaHp[2]; float molaFb[2] {};
+    // mola (0.3.0): cascata de allpass "esticados" (z^-K) dentro do laço, como no modelo paramétrico de mola de
+    // Välimäki, Parker e Abel (2010): cada volta espalha mais as frequências abaixo de fs/2K (~4,4 kHz) no tempo — o
+    // chirp ("piu-piu") e o "drip" de um tanque de 3 molas. Até a 0.2.x eram 12 allpass de 1ª ordem (chirp curto).
+    static constexpr int molaEst = 64;
+    DelayLine molaD[2]; std::vector<float> molaX[2], molaY[2]; int molaK = 5, molaI = 0; OnePole molaLp[2], molaHp[2]; float molaFb[2] {};
     Biquad toneOut[2]; Ramp dec, mix; int modo = -1; float toneAtual = -1;
     bool tornaEstereo() const override { return true; }
     int L (double s) const { return std::max (2, (int) (s * fs / 29761.0)); }
@@ -670,6 +742,8 @@ struct HaloPedal : Pedal
         for (int i = 0; i < 4; ++i) apIn[i].alloc (L (apl[i] * 2));
         for (int k = 0; k < 2; ++k) { tankAp1[k].alloc (L (908 * 2 + 64)); tankD1[k].alloc (L (4453 * 2)); tankAp2[k].alloc (L (2656 * 2)); tankD2[k].alloc (L (3720 * 2)); molaD[k].alloc ((int) (0.08 * fs)); }
         bw.set (9000, fs); toneAtual = -1; modo = -1;
+        molaK = std::max (2, (int) std::lround (fs / (2.0 * 4400.0)));
+        for (int k = 0; k < 2; ++k) { molaX[k].assign ((size_t) (molaEst * molaK), 0.0f); molaY[k].assign ((size_t) (molaEst * molaK), 0.0f); }
         reset();
     }
     void reset() override
@@ -679,8 +753,9 @@ struct HaloPedal : Pedal
         {
             tankAp1[k].reset(); tankD1[k].reset(); tankAp2[k].reset(); tankD2[k].reset(); molaD[k].reset();
             damp[k].reset(); molaLp[k].reset(); molaHp[k].reset(); toneOut[k].reset(); tankFb[k] = molaFb[k] = 0;
-            for (int j = 0; j < 12; ++j) molaAp[k][j] = molaApX[k][j] = 0;
+            std::fill (molaX[k].begin(), molaX[k].end(), 0.0f); std::fill (molaY[k].begin(), molaY[k].end(), 0.0f);
         }
+        molaI = 0;
         bw.reset();
     }
     static float allpass (DelayLine& d, float x, int len, float g)
@@ -752,8 +827,10 @@ struct HaloPedal : Pedal
     void processaMola (float* Lb, float* Rb, int n, bool st, float d, float m, float preD)
     {
         const float decay = lerp (0.45f, 0.9f, d);
-        const int len[2] = { (int) (0.0331 * fs), (int) (0.0397 * fs) };
-        const float ap = 0.62f;   // dispersão: o "piu" da mola
+        // a cascata soma ~23 ms no grave (e ~1,5 ms perto de 4,4 kHz): o laço todo fica em ~42/47 ms, como antes da 0.3.0
+        const int len[2] = { (int) (0.019 * fs), (int) (0.024 * fs) };
+        const float ap = 0.55f;   // dispersão: o "piu" da mola
+        const int K = molaK;
         for (int i = 0; i < n; ++i)
         {
             const float inL = Lb[i], inR = st ? Rb[i] : Lb[i];
@@ -763,16 +840,18 @@ struct HaloPedal : Pedal
             for (int k = 0; k < 2; ++k)
             {
                 float v = x * 0.6f + molaFb[k] * decay;
-                for (int j = 0; j < 12; ++j)
+                float* X = molaX[k].data() + molaI; float* Y = molaY[k].data() + molaI;
+                for (int j = 0; j < molaEst; ++j, X += K, Y += K)   // (-a + z^-K) / (1 - a·z^-K)
                 {
-                    const float y = -ap * v + molaApX[k][j] + ap * molaAp[k][j];
-                    molaApX[k][j] = v; molaAp[k][j] = y; v = y;
+                    const float y = -ap * v + *X + ap * *Y;
+                    *X = v; *Y = y; v = y;
                 }
                 v = molaHp[k].hp (molaLp[k].lp (v));
                 molaD[k].push (tanhA (v));
                 molaFb[k] = molaD[k].at (len[k]);
                 out[k] = toneOut[k].process (molaFb[k]);
             }
+            if (++molaI >= K) molaI = 0;
             Lb[i] = inL * (1.0f - 0.3f * m) + out[0] * m * 1.3f;
             Rb[i] = inR * (1.0f - 0.3f * m) + out[1] * m * 1.3f;
         }
@@ -783,22 +862,56 @@ struct HaloPedal : Pedal
 // SHIFT (intervalo no bico, 7 passos), MIX (10 = só o som deslocado); chave WHAMMY/DETUNE.
 // Deslocamento no tempo com duas cabeças de leitura que se revezam (janela sin²), como os pedais de 1ª geração:
 // latência média de ~1/2 janela (WHAMMY 16 a 32 ms conforme o salto, DETUNE ~11 ms) só no som deslocado.
+// 0.3.0: emenda alinhada (a técnica dos pitch shifters de 2ª geração, tipo WSOLA). Antes, cada cabeça voltava ao
+// início da janela em qualquer ponto da onda: no crossfade as duas cabeças somavam fora de fase e a nota "ondulava"
+// (batimento e vales no nível, mais forte em nota longa e no -1/-2 OCT). Agora, no instante da volta (a cabeça está
+// muda, sin² = 0), ela procura até ±12 ms em volta do ponto nominal o trecho que mais se parece com o que a outra
+// cabeça está tocando (correlação normalizada em 8 ms) e entra em fase com ela.
 struct Shifter
 {
-    DelayLine dl; float ph = 0, W = 1000;
-    void alloc (int n) { dl.alloc (n); }
-    void reset() { dl.reset(); ph = 0; }
+    DelayLine dl; float ph = 0, W = 1000; float ofs[2] {}, fAnt[2] { 0.0f, 0.5f };
+    int passo = 2, janela = 384, busca = 576, maxD = 4000; bool alinhar = true;
+    void alloc (int n, double fs)
+    {
+        dl.alloc (n); maxD = n - 8;
+        passo = std::max (1, (int) std::lround (fs / 24000.0));
+        janela = (int) (0.008 * fs); busca = (int) (0.012 * fs);
+    }
+    void reset() { dl.reset(); ph = 0; ofs[0] = ofs[1] = 0; fAnt[0] = 0.0f; fAnt[1] = 0.5f; }
+    float alinha (float dNom, float dOutra) const
+    {
+        const int a = (int) dOutra;
+        float ea = 0; for (int k = 0; k < janela; k += passo) { const float v = dl.at (a + k); ea += v * v; }
+        if (ea < 1.0e-7f) return 0.0f;   // silêncio: nada a alinhar
+        const int base = (int) dNom;
+        const int lo = std::max (-busca, 4 - base), hi = std::min (busca, maxD - janela - base);
+        if (hi <= lo) return 0.0f;
+        auto nota = [&] (int o) { float xy = 0, yy = 1.0e-9f; const int c = base + o;
+                                  for (int k = 0; k < janela; k += passo) { const float u = dl.at (c + k); xy += dl.at (a + k) * u; yy += u * u; }
+                                  return xy / std::sqrt (yy); };
+        int melhor = std::clamp (0, lo, hi); float mv = nota (melhor);
+        for (int o = lo; o <= hi; o += passo) { const float v = nota (o); if (v > mv) { mv = v; melhor = o; } }
+        for (int o = std::max (lo, melhor - passo + 1); o <= std::min (hi, melhor + passo - 1); ++o) { const float v = nota (o); if (v > mv) { mv = v; melhor = o; } }
+        return (float) (base + melhor) - dNom;   // deslocamento em relação ao ponto nominal
+    }
     float tick (float x, float razao)
     {
         dl.push (x);
         ph += (1.0f - razao) / W;
         ph -= std::floor (ph);
+        float f[2] = { ph, ph + 0.5f }; if (f[1] >= 1.0f) f[1] -= 1.0f;
+        for (int i = 0; i < 2; ++i)
+        {
+            if (std::abs (f[i] - fAnt[i]) > 0.5f)   // a cabeça i voltou (está muda): escolhe onde entrar
+                ofs[i] = alinhar ? alinha (4.0f + f[i] * W, 4.0f + f[1 - i] * W + ofs[1 - i]) : 0.0f;
+            fAnt[i] = f[i];
+        }
         float y = 0;
         for (int i = 0; i < 2; ++i)
         {
-            float f = ph + 0.5f * (float) i; if (f >= 1.0f) f -= 1.0f;
-            const float s = (float) std::sin (pi * f);
-            y += s * s * dl.read (4.0f + f * W);
+            const float s = (float) std::sin (pi * f[i]);
+            const float d = std::clamp (4.0f + f[i] * W + ofs[i], 2.0f, (float) maxD);
+            y += s * s * dl.read (d);
         }
         return y;
     }
@@ -810,7 +923,7 @@ struct BenderPedal : Pedal
     bool tornaEstereo() const override { return true; }
     void prepare (double f, int) override
     {
-        fs = f; for (auto& s : sh) s.alloc ((int) (0.09 * fs));
+        fs = f; for (auto& s : sh) s.alloc ((int) (0.11 * fs), fs);
         semiK = (float) (1.0000000000000000271223 - std::exp (-1.0 / (0.012 * fs)));
         reset();
     }
@@ -818,11 +931,29 @@ struct BenderPedal : Pedal
     void process (float* L, float* R, int n, bool& st, const Ctl& c) override
     {
         const int modo = c.sw;
-        if (modo != modoAnt) { for (auto& s : sh) { s.reset(); s.W = (float) ((modo == 0 ? 0.032 : 0.022) * fs); } modoAnt = modo; }
+        if (modo != modoAnt) { for (auto& s : sh) { s.reset(); s.W = (float) ((modo == 1 ? 0.022 : 0.032) * fs); } modoAnt = modo; semi = 0; }
         mix.set (c.k[2]);
         const float m = mix.next();
         const float pos = clampf (c.k[0], 0.0f, 1.0f);
-        if (modo == 0)
+        if (modo == 2)
+        {
+            // HARMONY: o original fica inteiro; a voz harmônica desliza do intervalo do calcanhar ao do bico; MIX = volume dela
+            const auto& par = benderHarmonia (c.k[1]);
+            const float alvo = (float) par.a + (float) (par.b - par.a) * pos;
+            const float rAlvo = std::pow (2.0f, alvo / 12.0f), wAlvo = (float) (0.032 * fs) * std::sqrt (std::max (rAlvo, 1.0f / rAlvo));
+            const float razaoMax = std::pow (2.0f, (float) std::max (0, std::max (par.a, par.b)) / 12.0f);
+            aa.lowPass (std::min (16000.0, 0.42 * fs / razaoMax), 0.7, fs);
+            for (int i = 0; i < n; ++i)
+            {
+                semi += (alvo - semi) * semiK;
+                sh[0].W += (wAlvo - sh[0].W) * 0.0005f;
+                const float dry = st ? 0.5f * (L[i] + R[i]) : L[i];
+                const float y = sh[0].tick (aa.process (dry), std::pow (2.0f, semi / 12.0f));
+                const float out = (dry + y * m) * lerp (1.0f, 0.75f, m);
+                L[i] = out; R[i] = out;
+            }
+        }
+        else if (modo == 0)
         {
             const float alvo = (float) benderSemitons (c.k[1]) * pos;
             // janela maior quanto maior o salto (para cima: emenda menos frequente; para baixo: cabe o período da nota grave)
@@ -876,6 +1007,7 @@ inline std::unique_ptr<Pedal> criaPedal (int t)
         case Echo:     return std::make_unique<EchoPedal>();
         case Halo:     return std::make_unique<HaloPedal>();
         case Bender:   return std::make_unique<BenderPedal>();
+        case Mammoth:  return std::make_unique<MammothPedal>();
         default:      return nullptr;
     }
 }

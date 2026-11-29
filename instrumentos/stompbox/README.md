@@ -1,6 +1,6 @@
 # STOMPBOX
 
-> **Versão atual: 0.2.2** (25/11/2026) · à venda com licença no site [insidestudiosp.com.br](https://insidestudiosp.com.br) · notas em [`novidades/Stompbox.md`](../../novidades/Stompbox.md)
+> **Versão atual: 0.3.0** (29/11/2026) · à venda com licença no site [insidestudiosp.com.br](https://insidestudiosp.com.br) · notas em [`novidades/Stompbox.md`](../../novidades/Stompbox.md)
 
 ![STOMPBOX](https://insidestudiosp.com.br/img/stompbox.webp)
 
@@ -34,10 +34,11 @@ NOISE GATE (THRESHOLD, RELEASE), AMP, CAB e OUTPUT com medidores.
 | WOOLLY | fuzz de dois transistores (redondo) | VOLUME, FUZZ | GE/SI |
 | QUACK | wah (o pedal arrasta para cima/baixo) | PEDAL, Q, RANGE | PEDAL/AUTO |
 | SWIRL | phaser de 4 estágios | SPEED, FEEDBACK | VINTAGE/MODERN |
-| TIDE | chorus/vibrato de BBD (estéreo) | RATE, DEPTH, MIX | CHORUS/VIBRATO |
+| TIDE | chorus/vibrato de BBD (estéreo, filtros de 2 polos antes/depois da linha) | RATE, DEPTH, MIX | CHORUS/VIBRATO |
 | ECHO | delay BBD ou fita (estéreo, SYNC) | TIME, FEEDBACK, MIX, MOD | BBD/TAPE |
-| HALO | reverb (estéreo) | DECAY, TONE, MIX, PRE-DLY | SPRING/PLATE/HALL |
-| BENDER | pitch shifter de pedal, duas cabeças com janela sin² (latência só no som deslocado, 16-32 ms) | PEDAL, SHIFT (7 intervalos), MIX | WHAMMY/DETUNE |
+| HALO | reverb (estéreo); a mola é uma cascata de 64 allpass esticados no laço (chirp) | DECAY, TONE, MIX, PRE-DLY | SPRING/PLATE/HALL |
+| BENDER | pitch shifter de pedal, duas cabeças com janela sin² e emenda alinhada por correlação (latência só no som deslocado, 16-32 ms) | PEDAL, SHIFT (7 intervalos ou 7 pares de harmonia), MIX | WHAMMY/DETUNE/HARMONY |
+| MAMMOTH | fuzz de sustain de 4 transistores (2 estágios de clipagem em cascata + tom passivo com médio cavado) | VOLUME, TONE, SUSTAIN | MIDS SCOOP/FLAT |
 
 ## AMP e CAB
 
@@ -49,7 +50,7 @@ botão ON/OFF, para usar um amp de verdade.
 
 ## Presets de fábrica
 
-INIT e mais 23. Os nomes brincam com o do guitarrista (nunca o nome exato) e não citam marca. Referência de cada um:
+INIT e mais 25. Os nomes brincam com o do guitarrista (nunca o nome exato) e não citam marca. Referência de cada um:
 
 | Preset | Inspirado em | Board | Amp |
 |---|---|---|---|
@@ -76,6 +77,8 @@ INIT e mais 23. Os nomes brincam com o do guitarrista (nunca o nome exato) e nã
 | JONNY GREENWOODY | Jonny Greenwood | GRIT modern, (BENDER +1 OCT), (ECHO tape) | BLONDE 65 clean |
 | AMBIENT SWELL | — | SQUASH, TIDE, ECHO tape longo, HALO hall | BLONDE 65 clean |
 | CHIME JANGLE | — | SQUASH, HALO spring | CHIME 30 clean |
+| J MASKIS | J Mascis | (HUMP), MAMMOTH no talo, HALO spring | BLONDE 65 clean alto |
+| THIN LIZZI | Thin Lizzy (guitarras em terça) | BENDER HARMONY +m3/+M3, HUMP, ECHO, HALO plate | PLEX 68 dirty |
 
 Entre parênteses: o pedal está no board, desligado (é só pisar).
 ## Código
