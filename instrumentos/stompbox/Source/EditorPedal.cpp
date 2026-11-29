@@ -150,7 +150,10 @@ void StompboxEditor::desenhaPedal (juce::Graphics& g, int tipo, juce::Point<floa
         {
             const bool det = d.sw == 1;
             const int semi = stomp::benderSemitons (d.k[1] / 10.0f);
+            const auto& par = stomp::benderHarmonia (d.k[1] / 10.0f);
+            const float semiH = (float) par.a + (float) (par.b - par.a) * d.k[0] / 10.0f;
             const juce::String s = det ? juce::String ("DETUNE ") + juce::String (juce::roundToInt (30.0f * d.k[0] / 10.0f)) + " ct"
+                                 : d.sw == 2 ? juce::String (par.nome) + u8 (" \xc2\xb7 ") + (semiH > 0 ? "+" : "") + juce::String (semiH, 1)
                                        : juce::String (stomp::benderNome (d.k[1] / 10.0f)) + u8 (" \xc2\xb7 ") + (semi > 0 ? "+" : "")
                                              + juce::String (semi * d.k[0] / 10.0f, 1);
             const juce::Rectangle<float> rot (cx - 64, t.getBottom() - 30, 128, 20);
@@ -163,8 +166,8 @@ void StompboxEditor::desenhaPedal (juce::Graphics& g, int tipo, juce::Point<floa
         knobP (g, kpid (1), { cx - 56, y1 }, 30, 1, inf.knob[1], corT, inf.def[1], slot, d.k[1]);
         knobP (g, kpid (2), { cx + 56, y1 }, 30, 1, inf.knob[2], corT, inf.def[2], slot, d.k[2]);
         led (g, { cx, y1 }, 5.5f, d.on);
-        chave (g, { cx, r.getY() + 300 }, 2, d.sw, inf.sw, corT, 9.0f);
-        alvos.push_back ({ { cx - 40, r.getY() + 286, 80, 28 }, aSwitch, slot, inf.nsw, pid ("sw") });
+        chave (g, { cx, r.getY() + 300 }, inf.nsw, juce::jlimit (0, inf.nsw - 1, d.sw), inf.sw, corT, 9.0f);
+        alvos.push_back ({ { cx - 50, r.getY() + 284, 100, 30 }, aSwitch, slot, inf.nsw, pid ("sw") });
         alvos.push_back ({ { cx - 22, r.getY() + 318, 44, 38 }, aFoot, slot });
         if (registra) alvos.push_back ({ r, aPedal, slot });
     }

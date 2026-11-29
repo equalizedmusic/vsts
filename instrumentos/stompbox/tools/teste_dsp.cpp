@@ -77,8 +77,8 @@ static double goertzel (const std::vector<float>& x, double f, int ini)
 
 int main()
 {
-    const char* nomes[] = { "", "SQUASH", "HUMP", "CLEARCUT", "GRIT", "WOOLLY", "QUACK", "SWIRL", "TIDE", "ECHO", "HALO", "BENDER" };
-    const int nChaves[] = { 0, 1, 1, 2, 2, 2, 2, 2, 2, 2, 3, 2 };
+    const char* nomes[] = { "", "SQUASH", "HUMP", "CLEARCUT", "GRIT", "WOOLLY", "QUACK", "SWIRL", "TIDE", "ECHO", "HALO", "BENDER", "MAMMOTH" };
+    const int nChaves[] = { 0, 1, 1, 2, 2, 2, 2, 2, 2, 2, 3, 3, 2 };
 
     std::printf ("== meio-banda (2x a 96 kHz)\n");
     {
@@ -114,7 +114,8 @@ int main()
                 if (t == Echo) c.k[1] = std::min (v, 0.85f);
                 std::vector<float> R; const auto y = rodaPedal (t, c, gtr, &R);
                 const auto m = mede (y, (int) fs / 2), mr = mede (R, (int) fs / 2);
-                ok = ok && m.finito && mr.finito && m.pico < 4.6 && std::abs (m.dc) < 0.02;   // 0.1.6: trilho sem dobra passa ~1 dB do teto (Gibbs)
+                ok = ok && m.finito && mr.finito && m.pico < 4.8 && std::abs (m.dc) < 0.02;   // 0.1.6: trilho sem dobra passa ~1 dB do teto (Gibbs); 0.3.0: 4,6 → 4,8 — o CLEARCUT
+                                                                              // no máximo dá 4,76 (era 4,61) 2 ms após o ataque de ruído branco da guitarra sintética
                 pmax = std::max (pmax, m.pico); rmin = std::min (rmin, m.rms); rmax = std::max (rmax, m.rms);
             }
         // o "meio" (knobs em 5, chave 0) perto do nível de entrada
@@ -243,6 +244,64 @@ int main()
         const auto y = rodaPedal (Bender, c, s);
         double dif = 0; for (size_t i = 1000; i < y.size(); ++i) dif = std::max (dif, (double) std::abs (y[i] - s[i]));
         confere (dif < 1e-4, "BENDER no calcanhar = som original, sem atraso");
+    }
+
+    std::printf ("\n== BENDER 0.3.0: ondulação do nível numa nota longa (A2 com harmônicos), emenda alinhada x a antiga\n");
+    {
+        std::vector<float> s ((size_t) (fs * 2));
+        for (size_t i = 0; i < s.size(); ++i) { double v = 0; for (int h = 1; h <= 8; ++h) v += std::sin (2 * pi * 110.0 * h * (double) i / fs + h * 0.7) / h; s[i] = (float) (0.15 * v); }
+        auto ondula = [&] (float shift, bool alinhar)   // desvio-padrão (dB) do RMS em quadros de 4 períodos
+        {
+            BenderPedal b; b.prepare (fs, 2); for (auto& x : b.sh) x.alinhar = alinhar;
+            Ctl c; c.on = true; c.sw = 0; c.k[0] = 1.0f; c.k[1] = shift; c.k[2] = 1.0f;
+            std::vector<float> L = s, R = s;
+            for (size_t o = 0; o < L.size(); o += maxSub) { bool st = false; const int n = (int) std::min ((size_t) maxSub, L.size() - o); b.process (&L[o], &R[o], n, st, c); }
+            const int q = (int) std::lround (4.0 * fs / (110.0 * std::pow (2.0, benderSemitons (shift) / 12.0)));   // 4 períodos da nota que sai
+            std::vector<double> v;
+            for (size_t i0 = (size_t) fs / 2; i0 + (size_t) q <= L.size(); i0 += (size_t) q) { double a = 0; for (int i = 0; i < q; ++i) a += (double) L[i0 + (size_t) i] * L[i0 + (size_t) i]; v.push_back (10.0 * std::log10 (a / q + 1e-12)); }
+            double m = 0; for (double x : v) m += x; m /= (double) v.size();
+            double d = 0; for (double x : v) d += (x - m) * (x - m); return std::sqrt (d / (double) v.size());
+        };
+        bool ok = true;
+        for (float k : { 0.5f / 7.0f, 1.5f / 7.0f, 2.5f / 7.0f, 4.5f / 7.0f, 5.5f / 7.0f, 6.5f / 7.0f })
+        {
+            const double a = ondula (k, false), b = ondula (k, true);
+            std::printf ("  %-6s antiga %.2f dB | alinhada %.2f dB\n", benderNome (k), a, b);
+            const bool oitava = std::abs (benderSemitons (k)) >= 12;
+            ok = ok && (oitava ? b <= a * 0.8 : b <= a * 1.1 + 0.05);
+        }
+        confere (ok, "BENDER: emenda alinhada ondula menos nas oitavas (≤ 80%) e não piora as quintas");
+
+        // HARMONY: o original fica e a terça maior aparece (par +m3/+M3, pedal no bico)
+        std::vector<float> t ((size_t) fs); for (size_t i = 0; i < t.size(); ++i) t[i] = 0.3f * (float) std::sin (2 * pi * 220.0 * (double) i / fs);
+        Ctl c; c.on = true; c.sw = 2; c.k[0] = 1.0f; c.k[1] = 2.5f / 7.0f; c.k[2] = 1.0f;
+        const auto y = rodaPedal (Bender, c, t);
+        const double f0 = goertzel (y, 220.0, (int) fs / 2), f3 = goertzel (y, 220.0 * std::pow (2.0, 4.0 / 12.0), (int) fs / 2), fm = goertzel (y, 220.0 * std::pow (2.0, 3.0 / 12.0), (int) fs / 2);
+        std::printf ("  HARMONY %s: 220 Hz %.1f dB | M3 (277 Hz) %.1f dB | m3 (262 Hz) %.1f dB\n", benderHarmonia (c.k[1]).nome, db (f0), db (f3), db (fm));
+        confere (db (f3) > db (f0) - 6 && db (f3) > db (fm) + 10 && mede (y).finito, "BENDER HARMONY: original + terça maior no bico");
+    }
+
+    std::printf ("\n== MAMMOTH: tom (sinal pequeno, linear): dB relativo a 100 Hz com TONE 5\n");
+    {
+        bool ok = true;
+        for (int sw = 0; sw < 2; ++sw)
+        {
+            auto resp = [&] (double f) {
+                std::vector<float> s ((size_t) fs); for (size_t i = 0; i < s.size(); ++i) s[i] = 1e-5f * (float) std::sin (2 * pi * f * (double) i / fs);
+                Ctl c; c.on = true; c.sw = sw; c.k[0] = 0.5f; c.k[1] = 0.5f; c.k[2] = 0.0f;
+                return db (goertzel (rodaPedal (Mammoth, c, s), f, (int) fs / 2)); };
+            const double r = resp (100), m = resp (900), a = resp (3000);
+            std::printf ("  %-5s 900 Hz %+5.1f | 3 kHz %+5.1f\n", sw ? "FLAT" : "SCOOP", m - r, a - r);
+            if (sw == 0) ok = ok && m - r < -5.0; else ok = ok && m - r > -3.0;
+        }
+        confere (ok, "MAMMOTH: SCOOP cava o médio (< -5 dB em 900 Hz), FLAT devolve (> -3 dB)");
+        // SUSTAIN no talo: quase quadrada (3º harmônico forte)
+        std::vector<float> s ((size_t) fs); for (size_t i = 0; i < s.size(); ++i) s[i] = 0.1f * (float) std::sin (2 * pi * 200.0 * (double) i / fs);
+        Ctl c; c.on = true; c.k[0] = 0.5f; c.k[1] = 0.5f; c.k[2] = 1.0f;
+        const auto y = rodaPedal (Mammoth, c, s);
+        const double h1 = goertzel (y, 200, (int) fs / 2), h2 = goertzel (y, 400, (int) fs / 2), h3 = goertzel (y, 600, (int) fs / 2);
+        std::printf ("  SUSTAIN 10: 2º harmônico %.1f dB | 3º %.1f dB\n", db (h2) - db (h1), db (h3) - db (h1));
+        confere (db (h3) - db (h1) > -16.0 && db (h2) < db (h3), "MAMMOTH: sustain de parede (ímpares fortes, pouco par)");
     }
 
     std::printf ("\n== tone stack (FMV, valores de componentes de cada amp): dB relativo a 700 Hz com tudo em 5\n");
