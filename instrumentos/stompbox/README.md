@@ -19,7 +19,7 @@ Licença… mostra a licença ativa); sem ativação o som passa direto. Sem lat
 
 Barra de cima: presets (◀ visor ▶, **SAVE** grava presets do usuário), **A/B** (dois boards na memória; botão direito
 copia), **SYNC** (o TIME do ECHO e o SPEED/RATE do SWIRL e do TIDE viram divisões do BPM do DAW), **TUNER** (afinador
-grande; a saída fica muda enquanto afina) e **HQ** (drives, fuzz e amp com oversampling 16x; o normal é 8x).
+grande; a saída fica muda enquanto afina) e **HQ** (drives e fuzz com oversampling 16x; o normal é 8x; o amp fica em 8x).
 Embaixo: INPUT com o afinador fixo da entrada (nota, barra de cents, não corta o som; clique abre o TUNER grande),
 NOISE GATE (THRESHOLD, RELEASE), AMP, CAB e OUTPUT com medidores.
 
@@ -45,11 +45,17 @@ NOISE GATE (THRESHOLD, RELEASE), AMP, CAB e OUTPUT com medidores.
 BLONDE 65 (clean americano), CHIME 30 (classe A), PLEX 68 (crunch britânico), CITRUS (britânico encorpado),
 IRON HG (high-gain moderno). GAIN, BASS, MID, TREBLE, PRESENCE, MASTER, CLEAN/DIRTY. CAB 1x12 OPEN / 2x12 / 4x12,
 mic DYN/RIBBON, MIC POS (centro → borda), DISTANCE (perto → longe). BASS/MID/TREBLE são o tone stack de cada amp,
-entre o pré e a potência; cada degrau de válvula tem a polarização que anda com a corrente de grade, e o power vê a
-impedância do falante (ressonância + bobina). O CAB é uma resposta de impulso de 16 ms gerada da curva do falante
-(fase mínima, sem latência) com os vizinhos da caixa, a traseira aberta, as ressonâncias internas e os vales de quebra do
-cone. Diodos: `Diodo`/`TabDiodo` em Dsp.h — a equação u + c·D(u) = y resolvida por Newton numa tabela no ajuste. AMP + CAB tem
-botão ON/OFF, para usar um amp de verdade.
+entre o pré e a potência. Desde a 0.3.0 o amp é resolvido válvula por válvula, em volts: cada degrau de 12AX7 é o
+catodo comum com a curva da válvula (Koren), a reta de carga de 100k, resistor e capacitor de catodo de cada modelo, a
+corrente de grade (Cohen & Hélie) carregando o capacitor de acoplamento e o B+ que cede; o power é um push-pull de
+pentodos (6L6 ou EL34, Koren) com inversor de fase, polarização fixa ou por catodo (CHIME, classe A), a reta de carga
+do transformador, a realimentação negativa (o PRESENCE tira agudo dela; o CHIME não tem) e o sag da retificadora
+puxando o B+ de todos os degraus. O que é caro (resolver a válvula) vira tabela no ajuste (`TabTriodo`, `TabGrade`,
+`TabPentodo`, `AmpCircuito` em Dsp.h). O power vê a impedância do falante (ressonância + bobina). O CAB tem 21 ms: a
+**4x12 é uma caixa gravada de verdade** (IR de domínio público, ver Créditos), com MIC POS/DISTANCE/RIBBON aplicados
+como diferença para a posição gravada; 1x12 OPEN e 2x12 são geradas da curva do falante (fase mínima, sem latência) com
+os vizinhos da caixa, a traseira aberta, as ressonâncias internas e os vales de quebra do cone. Diodos: `Diodo`/`TabDiodo`
+em Dsp.h — a equação u + c·D(u) = y resolvida por Newton numa tabela no ajuste. AMP + CAB tem botão ON/OFF, para usar um amp de verdade.
 
 ## Presets de fábrica
 
@@ -93,3 +99,9 @@ Entre parênteses: o pedal está no board, desligado (é só pisar).
 - `tools/teste_dsp.cpp`: bancada (meio-banda, cada pedal nos extremos, aliasing, bypass, SYNC, cauda do reverb, afinação do BENDER,
   amps, presets e CPU). Rodar:
   `zig c++ -O2 -std=c++17 -target x86_64-windows-gnu tools/teste_dsp.cpp -o teste_dsp.exe && teste_dsp.exe`
+
+## Créditos
+
+IR da 4x12 (`Source/CabIR.h`): Bastian Karschewski / Jester Dyne Productions, "Jester's Brutal Pack 1.0" (2022),
+domínio público (CC0 1.0). Os primeiros 1024 pontos (21 ms, 48 kHz) do arquivo do falante de 30 W com dinâmico, sem
+processamento; levado para a taxa do DAW no prepare.

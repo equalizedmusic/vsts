@@ -16,6 +16,8 @@
 #include <memory>
 #include <vector>
 
+#include "CabIR.h"
+
 namespace stomp
 {
 constexpr double pi = 3.14159265358979323846;
@@ -1222,110 +1224,379 @@ struct ToneStack
     }
 };
 
-// por modelo: corte do capacitor de catodo nos degraus (0 = totalmente desviado, grave cheio) e polarização do power
-// (classe A do CHIME: assimétrico, harmônicos pares)
-inline float catodoAmp (int m) { static const float f[numAmps] = { 0.0f, 70.0f, 110.00000000000000608377f, 120.0f, 260.0f }; return f[std::clamp (m, 0, (int) numAmps - 1)]; }
-inline float classeA (int m) { return m == Chime30 ? 0.22f : 0.0f; }
+// AMP 0.3.0: válvula por válvula. Até a 0.2 cada degrau era uma curva fixa (tanh) com filtros em volta. Agora cada
+// degrau de 12AX7 é o circuito de catodo comum resolvido em volts: a curva da válvula (Koren), a reta de carga do
+// resistor de placa, o resistor e o capacitor de catodo (que andam com o sinal), a corrente de grade (Cohen & Hélie)
+// carregando o capacitor de acoplamento (o "engasgo" do amp no talo) e o B+ que cede (sag da retificadora). O power é
+// um push-pull de pentodos (Koren) com o inversor de fase, a polarização (fixa ou por catodo, a classe A do CHIME),
+// a reta de carga do transformador de saída (o joelho de verdade do power), a realimentação negativa com o PRESENCE
+// tirando agudo dela, e o sag puxando o B+ de todos os degraus. Tudo que é caro (resolver a válvula) vira TABELA no
+// prepare; por amostra só se consulta a tabela e se integra os capacitores.
+
+// 12AX7 (Koren): corrente de placa em A
+inline double korenTriodo (double vpk, double vgk)
+{
+    constexpr double mu = 100.0, ex = 1.4, kg1 = 1060.0, kp = 600.0, kvb = 300.0;
+    vpk = std::max (vpk, 0.0);
+    const double a = kp * (1.0 / mu + vgk / std::sqrt (kvb + vpk * vpk));
+    const double sp = a > 30.0 ? a : std::log1p (std::exp (a));
+    const double e1 = vpk / kp * sp;
+    return e1 > 0.0 ? 2.0 * std::pow (e1, ex) / kg1 : 0.0;
+}
+// corrente de grade (A) com a grade em vgk volts acima do catodo (Cohen & Hélie, 2010)
+inline double correnteGrade (double vgk, double gg, double cg, double xi)
+{
+    const double a = cg * vgk;
+    const double sp = a > 30.0 ? a : std::log1p (std::exp (a));
+    return gg * std::pow (sp / cg, xi);
+}
+
+// degrau de 12AX7 com Ra = 100k: Ip(Vgk, B+ − Vk), resolvido na reta de carga (bisseção) uma vez, para todos os amps
+struct TabTriodo
+{
+    static constexpr int NV = 960, NB = 21;
+    static constexpr float vMin = -14.0f, vMax = 4.0f, bMin = 60.0f, bMax = 460.0f, Ra = 100e3f;
+    float t[NB][NV + 1];
+    TabTriodo()
+    {
+        for (int r = 0; r < NB; ++r)
+        {
+            const double be = bMin + (bMax - bMin) * r / (NB - 1);
+            for (int j = 0; j <= NV; ++j)
+            {
+                const double vg = vMin + (vMax - vMin) * j / NV;
+                double lo = 0.0, hi = be;
+                for (int it = 0; it < 60; ++it) { const double m = 0.5 * (lo + hi); if (m + Ra * korenTriodo (m, vg) > be) hi = m; else lo = m; }
+                t[r][j] = (float) korenTriodo (0.5 * (lo + hi), vg);
+            }
+        }
+    }
+    float ip (float vgk, float be) const
+    {
+        const float fv = clampf ((vgk - vMin) * ((float) NV / (vMax - vMin)), 0.0f, (float) NV - 0.001f);
+        const float fb = clampf ((be - bMin) * ((float) (NB - 1) / (bMax - bMin)), 0.0f, (float) (NB - 1) - 0.001f);
+        const int j = (int) fv, r = (int) fb; const float a = fv - (float) j, b = fb - (float) r;
+        const float l0 = t[r][j] + (t[r][j + 1] - t[r][j]) * a, l1 = t[r + 1][j] + (t[r + 1][j + 1] - t[r + 1][j]) * a;
+        return l0 + (l1 - l0) * b;
+    }
+};
+inline const TabTriodo& tabTriodo() { static const TabTriodo t; return t; }
+
+// malha de grade: fonte de Thévenin u (V, já relativa ao catodo) atrás de Rp; a grade conduz e segura a tensão:
+// w + Rp·Ig(w) = u. Índice em log (como a TabDiodo) a partir de u = −6 V; abaixo disso a grade não conduz (w = u).
+struct TabGrade
+{
+    static constexpr int M = 1024;
+    static constexpr float S = 16.0f, r0 = 0.01f, base = 6.0f;
+    float t[M + 1] {}; float invRp = 1e-5f;
+    static double uDe (double s) { const double e = std::floor (s); return r0 * (std::ldexp (1.0 + (s - e), (int) e) - 1.0) - base; }
+    void build (double rp, double gg, double cg, double xi)
+    {
+        invRp = (float) (1.0 / rp); double w = -base;
+        for (int j = 0; j <= M; ++j)
+        {
+            const double u = uDe ((double) j * S / M);
+            w = std::min (w, u);
+            for (int it = 0; it < 80; ++it)
+            {
+                const double ig = correnteGrade (w, gg, cg, xi), d = (correnteGrade (w + 1e-6, gg, cg, xi) - ig) * 1e6;
+                const double f = w + rp * ig - u, st = f / (1.0 + rp * d);
+                w -= std::max (-0.5, std::min (0.5, st));
+                if (std::abs (st) < 1e-9) break;
+            }
+            t[j] = (float) w;
+        }
+    }
+    float eval (float u) const
+    {
+        if (u <= -base) return u;
+        const float X = 1.0f + (u + base) * (1.0f / r0);
+        int32_t bits; std::memcpy (&bits, &X, 4);
+        const float f = std::min ((float) (bits - 0x3F800000) * ((float) M / (S * 8388608.0f)), (float) M - 0.001f);
+        const int i = (int) f; const float fr = f - (float) i;
+        return t[i] + (t[i + 1] - t[i]) * fr;
+    }
+};
+
+// pentodo de saída (Koren): Ip = Vg2^ex · F(Vgk/Vg2) · atan(Vpk/kvb); F tabelado (só depende do tipo da válvula)
+struct Pentodo { double mu, ex, kg1, kp, kvb; };
+inline const Pentodo& valvulaSaida (int tipo) { static const Pentodo v[2] = { { 8.7, 1.35, 1460, 48, 12 },     // 6L6
+                                                                              { 11.0, 1.35, 650, 60, 24 } };  // EL34
+                                                return v[std::clamp (tipo, 0, 1)]; }
+struct TabPentodo
+{
+    static constexpr int N = 1024; static constexpr float xMin = -0.5f, xMax = 0.12f;
+    float t[N + 1] {};
+    void build (const Pentodo& p)
+    {
+        for (int j = 0; j <= N; ++j)
+        {
+            const double x = xMin + (xMax - xMin) * j / N, a = p.kp * (1.0 / p.mu + x);
+            const double sp = a > 30.0 ? a : std::log1p (std::exp (a));
+            t[j] = (float) (2.0 * std::pow (sp / p.kp, p.ex) / p.kg1);
+        }
+    }
+    float eval (float x) const
+    {
+        const float f = clampf ((x - xMin) * ((float) N / (xMax - xMin)), 0.0f, (float) N - 0.001f);
+        const int j = (int) f; return t[j] + (t[j + 1] - t[j]) * (f - (float) j);
+    }
+};
+inline float atanPos (float z)   // atan para z ≥ 0 (erro < 0,002 rad)
+{
+    if (z <= 1.0f) return z * (0.7853982f + 0.273f * (1.0f - z));
+    const float r = 1.0f / z; return 1.5707963f - r * (0.7853982f + 0.273f * (1.0f - r));
+}
+
+// circuito de cada modelo (valores de componentes no espírito de cada referência)
+struct AmpCircuito
+{
+    int degrausLimpo, degrausSujo;
+    float Rk[4], fk[4];          // resistor de catodo de cada degrau e o corte do capacitor dele (Hz; baixo = desviado)
+    float hp[4], lp[4];          // acoplamento (passa-alta) e Miller/stopper (passa-baixa) na entrada de cada degrau ≥ 1
+    float div[4];                // divisor fixo na entrada do degrau (dB; o 1 é o GAIN)
+    float gLimpo[2], gSujo[2];   // curso do pot de GAIN em dB (knob 0 → 10)
+    int valvula; float B0, Raa, Iidle; bool catodo;   // power: 6L6/EL34, B+ (V), carga placa-placa, corrente de repouso por válvula
+    float nfbDb, Rsag, tauSag;   // realimentação negativa (dB, 0 = sem), retificadora (Ω) e o capacitor dela (s)
+    float masterOff, trim[2];    // quanto o MASTER empurra o power (dB) e o nível de saída de cada canal (dB)
+};
+inline const AmpCircuito& circuitoAmp (int m)
+{
+    static const AmpCircuito c[numAmps] = {
+        // BLONDE 65: dois degraus com catodo todo desviado, 6L6 com retificadora de silício e muita realimentação
+        { 2, 2, { 1500, 1500, 1500, 1500 }, { 4, 4, 4, 4 }, { 0, 40, 40, 40 }, { 0, 9000, 9000, 9000 }, { 0, 0, -6, -6 },
+          { -38, -14 }, { -36, -10 }, 0, 440, 4200, 0.040f, false, 7.0f, 90, 0.030f, -4.0f, { -8.8f, -6.9f } },
+        // CHIME 30: catodo parcialmente desviado, EL84 (aqui EL34 mais baixo) polarizada por catodo, classe A, SEM realimentação
+        { 2, 3, { 1500, 1500, 1500, 1500 }, { 70, 70, 70, 70 }, { 0, 110, 110, 110 }, { 0, 7500, 7500, 7500 }, { 0, 0, -16, -6 },
+          { -36, -12 }, { -34, -8 }, 1, 330, 3200, 0.048f, true, 0.0f, 260, 0.060f, 3.0f, { 0.4f, 1.6f } },
+        // PLEX 68: 2k7/0,68 µF no 1º, 820 Ω no 2º, EL34 de polarização fixa, realimentação média
+        { 2, 3, { 2700, 820, 820, 820 }, { 87, 110, 110, 110 }, { 0, 140, 140, 140 }, { 0, 7000, 7000, 7000 }, { 0, 0, -18, -6 },
+          { -34, -10 }, { -36, -10 }, 1, 470, 3400, 0.035f, false, 6.0f, 160, 0.050f, 0.0f, { -7.0f, -9.6f } },
+        // CITRUS: três degraus, EL34 com pouca realimentação (o power aparece mais)
+        { 2, 3, { 1500, 1500, 1500, 1500 }, { 120, 120, 120, 120 }, { 0, 100, 100, 100 }, { 0, 6000, 6000, 6000 }, { 0, 0, -10, -10 },
+          { -36, -12 }, { -36, -10 }, 1, 480, 3400, 0.035f, false, 3.0f, 150, 0.050f, 0.0f, { -6.4f, -10.2f } },
+        // IRON HG: três degraus, o 3º "frio" (catodo de 10k quase sem desvio: clipa assimétrico), 6L6, muita realimentação
+        { 2, 3, { 1500, 2700, 10000, 1500 }, { 260, 260, 700, 260 }, { 0, 220, 220, 220 }, { 0, 6500, 6500, 6500 }, { 0, 0, -2, -12 },
+          { -28, -4 }, { -32, -2 }, 0, 480, 4200, 0.040f, false, 9.0f, 60, 0.030f, -3.0f, { -3.3f, -9.3f } },
+    };
+    return c[std::clamp (m, 0, (int) numAmps - 1)];
+}
 
 struct AmpCore
 {
-    double fs = 48000; Oversampler os; int modelo = -1, canal = -1; int fator = 2;
-    OnePole hpIn, hpEst[3], lpEst[3], hpCat[3]; Biquad brilho; DcBlock dcEst[3];
-    ToneStack stack; double stackNorm = 1.0; Biquad pres, hpOut, falRes, falAlto; float sag = 0, sagK = 0.0004f;
-    float grade[3] {}, gAtk = 0.01f, gRel = 0.001f;
-    float k[6] { -1, -1, -1, -1, -1, -1 }; Ramp pre, master;
+    double fs = 48000; Oversampler os; int modelo = -1, canal = -1; int fator = 2; float dt = 1.0f / 96000.0f;
+    // pré: até 4 degraus
+    struct Degrau { float Rk = 1500, invRk = 1.0f / 1500, kCk = 0, Vk = 0, Vk0 = 0, Vp0 = 0, Vc = 0, kCc = 0, invRc = 0, a = 1, ig = 0; OnePole placa; };
+    Degrau d[5]; TabGrade grade1, grade2, gradeP; TabPentodo pent; int pentTipo = -1;
+    float Bpre = 280, Bpre0 = 280;
+    // power
+    float B0 = 450, B = 450, R4 = 1000, Vbias = 30, Vk = 0, Vk0 = 0, kCk = 0, invRk = 0, kvb = 12, ex = 1.35f, Bex = 1;
+    float Vc[2] {}, kCc = 0, invRc = 0, Vh = 0, Il = 0, Iidle = 0.04f, kSag = 0, Rsag = 100, beta = 0, yAnt = 0, gPow = 1, Ynorm = 400;
+    bool catodo = false; float kPre = 0.001f;
+    OnePole hpIn, trafo, presHp; Biquad brilho, pres, hpOut, falRes, falAlto;
+    ToneStack stack; double stackNorm = 1.0;
+    float k[6] { -1, -1, -1, -1, -1, -1 }; Ramp ganho, master;
+
     void prepare (double s, int f)
     {
         fs = s; fator = f; os.fator = f; modelo = canal = -1; for (auto& v : k) v = -1;
-        const double fo = fs * f;
-        sagK = (float) (1.0 - std::exp (-1.0 / (0.05 * fo)));
-        gAtk = (float) (1.0 - std::exp (-4.0 / (0.0004 * fo)));   // corrente de grade carrega o capacitor de acoplamento rápido
-        gRel = (float) (1.0 - std::exp (-4.0 / (0.022 * fo)));    // e ele descarrega pelo resistor de grade (1M · 22 nF); passo de 4 amostras
+        dt = (float) (1.0 / (fs * f));
+        tabTriodo();
+        grade1.build (64e3, 6.06e-4, 13.9, 1.354);    // 68k de stopper com 1M de grade
+        grade2.build (100e3, 6.06e-4, 13.9, 1.354);   // entre degraus: placa + pot
+        gradeP.build (34e3, 2.0e-3, 8.0, 1.4);        // grade do power (inversor + 220k)
+        hpOut.highPass (45, 0.7, fs);
         reset();
+    }
+    // ponto de repouso de um degrau: Vk = Rk·Ip(−Vk, B − Vk)
+    void repouso (Degrau& g) const
+    {
+        double lo = 0, hi = 12;
+        for (int it = 0; it < 60; ++it) { const double m = 0.5 * (lo + hi); if (m - g.Rk * tabTriodo().ip ((float) -m, (float) (Bpre0 - m)) > 0) hi = m; else lo = m; }
+        g.Vk0 = (float) (0.5 * (lo + hi)); g.Vp0 = Bpre0 - TabTriodo::Ra * tabTriodo().ip (-g.Vk0, Bpre0 - g.Vk0);
     }
     void reset()
     {
-        os.reset(); hpIn.reset(); brilho.reset(); stack.reset(); pres.reset(); hpOut.reset(); falRes.reset(); falAlto.reset(); sag = 0;
-        for (int i = 0; i < 3; ++i) { hpEst[i].reset(); lpEst[i].reset(); dcEst[i].reset(); hpCat[i].reset(); grade[i] = 0; }
+        os.reset(); hpIn.reset(); trafo.reset(); presHp.reset(); brilho.reset(); stack.reset(); pres.reset(); hpOut.reset(); falRes.reset(); falAlto.reset();
+        resetCircuito();
+    }
+    void resetCircuito()   // tensões e correntes de volta ao repouso (troca de modelo/canal: os filtros seguem, sem estalo)
+    {
+        for (int e = 0; e < 5; ++e) { auto& g = d[e]; g.Vk = g.Vk0; g.Vc = e > 0 ? d[e - 1].Vp0 : 0.0f; g.ig = 0; g.placa.s = g.Vp0; }
+        d[std::min (4, canal < 0 ? 4 : (canal == 0 ? circuitoAmp (std::max (modelo, 0)).degrausLimpo : circuitoAmp (std::max (modelo, 0)).degrausSujo))].placa.s = 0;
+        Bpre = Bpre0; B = B0; Il = 2 * Iidle; Vk = Vk0; Vc[0] = Vc[1] = 0; Vh = 0; yAnt = 0;
+        Bex = std::pow (B0, ex);
+    }
+    // ganho de pequeno sinal do power (Vh por volt de grade, um lado contra o outro) no repouso
+    float ganhoPower() const
+    {
+        const auto& P = valvulaSaida (circuitoAmp (modelo).valvula);
+        auto vh = [&] (float v) {
+            float h = 0;
+            for (int it = 0; it < 60; ++it)
+            {
+                const float e1 = Bex * pent.eval ((v - (catodo ? Vk0 : Vbias)) / B0), e2 = Bex * pent.eval ((-v - (catodo ? Vk0 : Vbias)) / B0);
+                const float p1 = std::max (B0 - h, 0.0f) / (float) P.kvb, p2 = std::max (B0 + h, 0.0f) / (float) P.kvb;
+                const float f = h - R4 * (e1 * atanPos (p1) - e2 * atanPos (p2));
+                const float fp = 1.0f + R4 * (e1 / (float) P.kvb / (1 + p1 * p1) + e2 / (float) P.kvb / (1 + p2 * p2));
+                h -= f / fp;
+            }
+            return h; };
+        return (vh (0.5f) - vh (-0.5f)) / 1.0f;
     }
     void set (int m, int ch, const float* kn)   // kn: GAIN BASS MID TREBLE PRESENCE MASTER (0..1)
     {
         const double fo = fs * fator;
-        const auto& v = vozAmp (m);
+        const auto& v = vozAmp (m); const auto& c = circuitoAmp (m);
         const bool mudou = m != modelo || ch != canal;
         if (mudou)
         {
             const bool trocouModelo = m != modelo;
             modelo = m; canal = ch;
             hpIn.set (m == IronHG ? 70.0 : 35.0, fo);
-            for (int i = 0; i < 3; ++i)
+            if (trocouModelo)
             {
-                hpEst[i].set (i == 0 ? 30.0 : v.hpEntre, fo); lpEst[i].set (v.lpEntre * (i == 0 ? 1.4f : 1.0f), fo); dcEst[i].set (fo);
-                hpCat[i].set (std::max (10.0f, catodoAmp (m)), fo);
-            }
-            hpOut.highPass (45, 0.7, fs);
-            // o power de válvula tem impedância de saída alta: a tensão no falante segue a impedância dele — o pico da
-            // ressonância do cone (~100 Hz, o "tum" do palm mute) e a subida da bobina nos agudos. Quanto menos
-            // realimentação negativa o amp tem, mais forte (o CHIME não tem nenhuma).
-            {
+                const auto& P = valvulaSaida (c.valvula);
+                if (c.valvula != pentTipo) { pent.build (P); pentTipo = c.valvula; }
+                B0 = c.B0; R4 = c.Raa * 0.25f; kvb = (float) P.kvb; ex = (float) P.ex; Bex = std::pow (B0, ex); catodo = c.catodo; Iidle = c.Iidle;
+                // polarização: a tensão de grade (ou de catodo) que dá a corrente de repouso
+                double lo = 0, hi = 0.45 * B0;
+                for (int it = 0; it < 60; ++it)
+                {
+                    const double vb = 0.5 * (lo + hi), ip = Bex * pent.eval ((float) (-vb / B0)) * atanPos (B0 / kvb);
+                    if (ip > Iidle) lo = vb; else hi = vb;
+                }
+                Vbias = (float) (0.5 * (lo + hi));
+                Vk0 = catodo ? Vbias : 0.0f; Vbias = catodo ? 0.0f : Vbias;
+                if (catodo) { const float rk = Vk0 / (2.2f * Iidle); invRk = 1.0f / rk; kCk = dt / (0.010f / rk); }   // τ = 10 ms
+                const float cc = 1.0f / (2.0f * (float) pi * 25.0f * 260e3f); kCc = dt / cc; invRc = 1.0f / 260e3f;    // 22n · (220k + 40k)
+                kSag = 1.0f - std::exp (-dt / c.tauSag); Rsag = c.Rsag; kPre = 1.0f - std::exp (-dt / 0.02f);
+                trafo.set (9500.0, fo); presHp.set (2500.0, fo);
+                Ynorm = 0.85f * B0;
+                const float A = ganhoPower() / Ynorm;                       // y por volt de grade
+                const float T = c.nfbDb > 0 ? dbToGain (c.nfbDb) - 1.0f : 0.0f;
+                beta = A > 0 ? T / A : 0.0f;                                  // volts de grade por unidade de saída
+                gPow = A / (1.0f + T);
+                // o falante na saída do power (a realimentação achata parte disso)
                 static const float res[numAmps][3] = { { 95, 3.0f, 1.5f }, { 105, 6.0f, 4.0f }, { 100, 4.5f, 3.0f }, { 90, 4.5f, 2.5f }, { 85, 3.5f, 2.0f } };
                 const auto& r = res[std::clamp (m, 0, (int) numAmps - 1)];
                 falRes.peak (r[0], 1.8, r[1], fs); falAlto.highShelf (4000, r[2], fs, 0.6);
-            }
-            if (trocouModelo)   // nível do stack com os knobs no meio = 0 dB em 700 Hz
                 stackNorm = 1.0 / std::max (1e-6, ToneStack::magnitude (stackAmp (m), 0.5, 0.5, ToneStack::taperLog (0.5), 700.0));
+            }
+            for (int e = 0; e < 5; ++e)   // o 5º é só o acoplamento da saída do último degrau
+            {
+                auto& g = d[e]; const int j = std::min (e, 3);
+                g.Rk = c.Rk[j]; g.invRk = 1.0f / g.Rk;
+                // capacitor de catodo pelo corte; com o passo explícito, nunca menor que o estável
+                const float ck = std::max (1.0f / (2.0f * (float) pi * std::max (c.fk[j], 1.0f) * g.Rk), 3.0f * dt * (g.invRk + 0.002f));
+                g.kCk = dt / ck;
+                const float rc = 1.1e6f; g.invRc = 1.0f / rc;
+                g.kCc = dt / (1.0f / (2.0f * (float) pi * std::max (c.hp[j], 5.0f) * rc));
+                // a placa (100k) contra a capacitância dela e o Miller do degrau seguinte (o passa-baixa entre degraus fica
+                // aqui, depois da válvula: a borda do clipe sai redonda); no último degrau só a capacitância (16 kHz)
+                const int jn = std::min (e + 1, 3);
+                const int nd = ch == 0 ? c.degrausLimpo : c.degrausSujo;
+                g.placa.set (e + 1 < nd ? c.lp[jn] * (e == 0 ? 1.4 : 1.0) : e + 1 == nd ? 16000.0 : 11000.0, fo);   // o 1º depois do último: a entrada do seguidor de catodo / inversor
+                repouso (g);
+            }
+            resetCircuito();
         }
         if (mudou || std::abs (kn[0] - k[0]) > 0.002f) brilho.highShelf (2500, v.brilho * (1.0f - kn[0]) + 1.0f, fo);
         if (mudou || std::abs (kn[1] - k[1]) > 0.002f || std::abs (kn[2] - k[2]) > 0.002f || std::abs (kn[3] - k[3]) > 0.002f)
             stack.set (stackAmp (m), clampf (kn[3], 0, 1), clampf (kn[2], 0, 1), ToneStack::taperLog (clampf (kn[1], 0, 1)), fo, stackNorm);
-        if (mudou || std::abs (kn[4] - k[4]) > 0.002f) pres.highShelf (3500, lerp (-3.0f, 9.0f, kn[4]), fo);   // PRESENCE: tira realimentação dos agudos no power
+        if (mudou || std::abs (kn[4] - k[4]) > 0.002f)
+        {
+            if (c.nfbDb > 0) pres.highShelf (3500, -2.0, fo);                    // o PRESENCE vem da realimentação
+            else pres.highShelf (3500, lerp (-3.0f, 9.0f, kn[4]), fo);           // sem realimentação: o corte no power
+        }
         for (int i = 0; i < 6; ++i) k[i] = kn[i];
-        const float gmax = ch == 0 ? v.ganhoClean : v.ganhoDirty;
-        pre.set (dbToGain (lerp (0.0f, gmax, kn[0])));
+        const float* gr = ch == 0 ? c.gLimpo : c.gSujo;
+        ganho.set (dbToGain (lerp (gr[0], gr[1], kn[0])));
         master.set (kn[5]);
-    }
-    static float triodo (float x)   // válvula: o lado positivo (corrente de grade) amacia antes; o negativo (corte) é mais duro
-    {
-        return x >= 0.0f ? tanhA (x) : 1.15f * clip4 (x / 1.15f);
     }
     void process (float* x, int n)
     {
-        const auto& v = vozAmp (modelo);
-        const float g = pre.next(), mk = master.next();
-        const int estagios = canal == 0 ? 1 : v.estagiosDirty;
-        const float pot = dbToGain (lerp (-12.0f, 12.0f, mk) * v.potencia);
-        const float limpoComp = estagios == 1 ? 1.0f / std::max (1.0f, std::sqrt (g) * 0.5f) : 1.0f;
-        const bool temCatodo = catodoAmp (modelo) > 0.0f;
-        const float ca = classeA (modelo), caOff = tanhA (ca);
+        const auto& v = vozAmp (modelo); const auto& c = circuitoAmp (modelo);
+        const float gk = ganho.next(), mk = master.next();
+        const int nd = canal == 0 ? c.degrausLimpo : c.degrausSujo;
+        float a[4]; a[0] = 1; a[1] = gk; for (int e = 2; e < 4; ++e) a[e] = dbToGain (c.div[e]);
+        const float mg = dbToGain (lerp (-18.0f, 6.0f, mk) + c.masterOff);
+        const float drive = Vbias > 0 ? Vbias : Vk0;            // 1 na saída do pré = grade do power até o zero
+        const float Vpi = 1.6f * drive, pk = c.nfbDb > 0 ? k[4] : 0.0f, invKvb = 1.0f / kvb;
+        const float invB0 = 1.0f / B0, Bex0 = std::pow (B0, ex), exm1 = ex - 1.0f, exm2 = 0.5f * (ex - 1.0f) * (ex - 2.0f);
+        const float vIn = 2.0f;                                 // 1,0 digital = 2 V na entrada (guitarra quente ~0,6 V)
+        const auto& tt = tabTriodo();
+        // o B+ do pré anda devagar (sag): a linha da tabela do triodo é escolhida por bloco
+        const float fbB = clampf ((Bpre - TabTriodo::bMin) * ((float) (TabTriodo::NB - 1) / (TabTriodo::bMax - TabTriodo::bMin)), 0.0f, (float) (TabTriodo::NB - 1) - 0.001f);
+        const int rB = (int) fbB; const float frB = fbB - (float) rB; const float* t0 = tt.t[rB]; const float* t1 = tt.t[rB + 1];
         const int m = os.up (x, n);
         for (int i = 0; i < m; ++i)
         {
-            float s = brilho.process (hpIn.hp (os.buf[i])) * g;
-            for (int e = 0; e < estagios; ++e)
+            // pré
+            float u = brilho.process (hpIn.hp (os.buf[i])) * vIn * 0.94f;   // 68k/1M
+            float vp = 0;
+            for (int e = 0; e < nd; ++e)
             {
-                if (e > 0) s *= 2.4f;
-                if (temCatodo) s = 0.35f * s + 0.65f * hpCat[e].hp (s);   // catodo parcialmente desviado: grave com menos ganho
-                // polarização que anda: quando a grade fica positiva ela puxa corrente, carrega o capacitor de
-                // acoplamento e a válvula se polariza mais para o corte; solta devagar. É o "abre" da nota forte e o
-                // engasgo do amp no talo — o que um amp de verdade faz e uma curva fixa não.
-                if ((i & 3) == 0)   // anda em décimos de ms: atualizar a cada 4 amostras do oversampling basta
+                auto& g = d[e];
+                if (e > 0)   // acoplamento do degrau anterior: capacitor + pot/divisor; a corrente de grade carrega o capacitor
                 {
-                    const float alvo = 0.22f * std::min (std::max (s - grade[e], 0.0f), 4.0f);
-                    grade[e] += (alvo - grade[e]) * (alvo > grade[e] ? gAtk : gRel);
+                    const float ac = vp - g.Vc;
+                    g.Vc += g.kCc * (ac * g.invRc + a[e] * g.ig);
+                    u = a[e] * ac;
                 }
-                s = triodo (s + 0.08f - grade[e]);
-                s = dcEst[e].process (s);
-                s = lpEst[e].lp (hpEst[e].hp (s));
+                const float uk = u - g.Vk;
+                const float w = (e == 0 ? grade1 : grade2).eval (uk);
+                g.ig = (uk - w) * (e == 0 ? grade1.invRp : grade2.invRp);
+                float ip;
+                {
+                    const float fv = clampf ((w - TabTriodo::vMin) * ((float) TabTriodo::NV / (TabTriodo::vMax - TabTriodo::vMin)), 0.0f, (float) TabTriodo::NV - 0.001f);
+                    const int j = (int) fv; const float fa = fv - (float) j;
+                    const float l0 = t0[j] + (t0[j + 1] - t0[j]) * fa, l1 = t1[j] + (t1[j + 1] - t1[j]) * fa;
+                    ip = l0 + (l1 - l0) * frB;
+                }
+                g.Vk += g.kCk * (ip + g.ig - g.Vk * g.invRk);
+                vp = g.placa.lp (Bpre - TabTriodo::Ra * ip);
             }
-            s *= limpoComp;
-            s = pres.process (stack.process (s));
-            // power amp push-pull com sag: o ganho cede quando o sinal fica forte; classe A = assimétrico
-            sag += (std::abs (s) - sag) * sagK;
-            const float pp = s * pot / (1.0f + 0.35f * sag * v.potencia);
-            os.buf[i] = 0.9f * (tanhA (pp / 0.9f + ca) - caOff) / std::max (0.6f, std::min (pot, 1.6f));
+            // saída do pré: o último acoplamento (sem degrau depois) normalizado, tone stack e PRESENCE fixo
+            auto& sa = d[nd];
+            const float ac = vp - sa.Vc; sa.Vc += sa.kCc * ac * sa.invRc;
+            const float acf = sa.placa.lp (ac);
+            float s = pres.process (stack.process (acf * (1.0f / 60.0f)));
+            // inversor de fase (par diferencial: satura simétrico, lados levemente diferentes) + realimentação
+            const float fb = beta * (yAnt - pk * presHp.hp (yAnt));
+            const float vin = s * drive * mg - fb;
+            const float v1 = Vpi * tanhA (vin / Vpi), v2 = -0.97f * v1;
+            // grades do power: acoplamento + corrente de grade (o bloqueio do power no talo)
+            const float ref = catodo ? Vk : Vbias;
+            float e[2];
+            for (int lado = 0; lado < 2; ++lado)
+            {
+                const float acg = (lado == 0 ? v1 : v2) - Vc[lado];
+                const float uk = acg - ref;
+                const float w = gradeP.eval (uk);
+                Vc[lado] += kCc * (acg * invRc + (uk - w) * gradeP.invRp);
+                e[lado] = Bex * pent.eval (w / B);
+            }
+            // reta de carga do transformador: Vh = Raa/4 · (Ip1 − Ip2), com o joelho atan(Vpk/kvb) — Newton a partir da anterior
+            // (um passo por amostra basta: a 4x a solução anda pouco de uma amostra para a outra)
+            const float p1 = std::max (B - Vh, 0.0f) * invKvb, p2 = std::max (B + Vh, 0.0f) * invKvb;
+            const float i1 = e[0] * atanPos (p1), i2 = e[1] * atanPos (p2);
+            const float fp = 1.0f + R4 * invKvb * (e[0] / (1.0f + p1 * p1) + e[1] / (1.0f + p2 * p2));
+            Vh -= (Vh - R4 * (i1 - i2)) / fp;
+            const float itot = i1 + i2;
+            if (catodo) Vk += kCk * (1.1f * itot - Vk * invRk);
+            // sag: a retificadora e o capacitor de filtro; o pré bebe do mesmo B+ (com mais um RC)
+            // (por amostra e liso: B+ andando em degraus modula o sinal e dobra)
+            Il += (itot - Il) * kSag;
+            B = std::max (0.6f * B0, B0 - Rsag * (Il - 2.0f * Iidle));
+            { const float dd = B * invB0 - 1.0f; Bex = Bex0 * (1.0f + dd) * (1.0f + exm1 * dd + exm2 * dd * dd); }   // (B/B0)^ex, Taylor de 2ª
+            Bpre += (Bpre0 * (1.0f + (B * invB0 - 1.0f)) - Bpre) * kPre;
+            const float y = trafo.lp (Vh) / Ynorm;
+            yAnt = y;
+            os.buf[i] = y;
         }
         os.down (x, n);
-        const float out = dbToGain (lerp (-30.0f, 0.0f, mk) + v.trim + (canal == 0 ? 7.0f : 0.0f));   // o canal limpo sai no nível do sujo
+        const float out = dbToGain (lerp (-30.0f, 0.0f, mk) + v.trim + c.trim[canal == 0 ? 0 : 1] + (canal == 0 ? 7.0f : 0.0f)) / std::max (1e-6f, gPow * drive * mg);
         for (int i = 0; i < n; ++i) x[i] = falAlto.process (falRes.process (hpOut.process (x[i]))) * out;
     }
 };
@@ -1465,13 +1736,42 @@ struct CabCore
         const double g = std::sqrt (energiaFaixa (h0, fs) / std::max (1e-30, energiaFaixa (h, fs)));
         for (auto& v : h) v *= g;
     }
+    // 4x12 = a caixa GRAVADA (CabIR.h), levada para a taxa do DAW por interpolação de banda limitada (seno janelado;
+    // abaixo de 48 kHz o corte acompanha a taxa nova), 0 dB em 1 kHz como as outras e o mesmo fim suave
+    void caixaGravada()
+    {
+        const float* src = irCaixa4x12(); const double r = irCaixaFs / fs, fc = std::min (1.0, fs / irCaixaFs); const int L = 32;
+        std::vector<double> h ((size_t) taps, 0.0);
+        for (int n = 0; n < taps; ++n)
+        {
+            const double t = n * r; const int k0 = (int) std::floor (t); double acc = 0;
+            for (int k = k0 - L; k <= k0 + L; ++k)
+            {
+                if (k < 0 || k >= irCaixaN) continue;
+                const double x = t - k, z = fc * x, si = std::abs (z) < 1e-9 ? 1.0 : std::sin (pi * z) / (pi * z);
+                const double wv = 0.5 * (1.0 + std::cos (pi * clampf ((float) (x / (L + 1)), -1.0f, 1.0f)));
+                acc += src[k] * fc * si * wv;
+            }
+            h[(size_t) n] = acc;
+        }
+        const double g1 = 1.0 / std::max (1e-6, std::abs (resposta (h, 1000.0, fs)));
+        fir[2].assign ((size_t) taps, 0.0f);
+        const int fade = taps / 8;
+        for (int i = 0; i < taps; ++i)
+        {
+            const double w = i < taps - fade ? 1.0 : 0.5 * (1.0 + std::cos (pi * (double) (i - (taps - fade)) / fade));
+            fir[2][(size_t) i] = (float) (h[(size_t) i] * g1 * w);
+        }
+    }
     void projeta()
     {
-        taps = std::min (2048, std::max (64, (int) std::lround (0.016 * fs)));   // 0.3.0: 9 → 16 ms (a caixa toca, não só filtra)
+        // 0.3.0: 9 → 21 ms (a caixa toca, não só filtra; é o comprimento do IR gravado da 4x12)
+        taps = std::min (2048, std::max (64, (int) std::lround (irCaixaN * fs / irCaixaFs)));
         int N = 4096; while (N < taps * 8 || N < (int) (fs / 6.0)) N <<= 1;
         std::vector<std::complex<double>> a ((size_t) N);
         for (int c = 0; c < 3; ++c)
         {
+            if (c == 2) { caixaGravada(); continue; }
             const auto& cv = curvaCab (c);
             for (int k = 0; k <= N / 2; ++k)
             {
@@ -1505,10 +1805,14 @@ struct CabCore
     {
         if (c == cab && mc == mic && std::abs (p - pos) < 0.002f && std::abs (d - dist) < 0.002f) return;
         cab = std::clamp (c, 0, 2); mic = mc; pos = p; dist = d;
-        f[0].highShelf (2500, lerp (2.0f, -7.0f, p), fs);                                      // centro brilha, borda escurece
-        f[1].peak (lerp (3300.0f, 2000.0f, p), 1.2, lerp (2.0f, 0.0f, p), fs);
-        if (mc == 0) f[2].peak (5200, 2.0, 2.0, fs); else f[2].highShelf (3500, -5.0, fs);      // o pico do dinâmico / o veludo da fita
-        f[3].lowShelf (180, lerp (3.5f, -4.0f, d) + (mc == 1 ? 1.5f : 0.0f), fs);              // proximidade
+        // a 4x12 gravada já tem o microfone dinâmico na posição do padrão (POS 3, DIST 2): ali os filtros são neutros e
+        // só a DIFERENÇA para essa posição entra (e a fita troca o dinâmico)
+        const bool grav = cab == 2; const float p0 = grav ? 0.3f : -1.0f, d0 = grav ? 0.2f : -1.0f;
+        auto rel = [] (float a, float b, float t, float t0) { return lerp (a, b, t) - (t0 < 0 ? 0.0f : lerp (a, b, t0)); };
+        f[0].highShelf (2500, rel (2.0f, -7.0f, p, p0), fs);                                    // centro brilha, borda escurece
+        f[1].peak (lerp (3300.0f, 2000.0f, p), 1.2, rel (2.0f, 0.0f, p, p0), fs);
+        if (mc == 0) f[2].peak (5200, 2.0, grav ? 0.0 : 2.0, fs); else f[2].highShelf (3500, -5.0, fs);   // o pico do dinâmico / o veludo da fita
+        f[3].lowShelf (180, rel (3.5f, -4.0f, d, d0) + (mc == 1 ? 1.5f : 0.0f), fs);           // proximidade
         f[4].highPass (40, 0.7, fs);
         salaD = std::max (1, (int) (lerp (0.0012f, 0.0075f, d) * fs));
         salaMix = d * 0.35f;
@@ -1594,7 +1898,9 @@ struct Board
             for (int t = 1; t < numTipos; ++t) { if (! sl.pedais[t]) sl.pedais[t] = criaPedal (t); sl.pedais[t]->prepare (fs, os); }
             sl.mixOn = 0; sl.tipo = 0;
         }
-        for (int k = 0; k < 2; ++k) { amp[k].prepare (fs, os); cab[k].prepare (fs); }
+        // o amp (válvula resolvida no circuito, ~2x o custo do antigo) fica em 8x também no HQ: com o HQ nos pedais em
+        // 16x, o pior caso de CPU continua o da 0.2
+        for (int k = 0; k < 2; ++k) { amp[k].prepare (fs, std::min (os, 8)); cab[k].prepare (fs); }
         gate.prepare (fs);
     }
     void reset()
