@@ -28,9 +28,9 @@ NOISE GATE (THRESHOLD, RELEASE), AMP, CAB e OUTPUT com medidores.
 | Pedal | O que é | Knobs | Chave |
 |---|---|---|---|
 | SQUASH | compressor OTA | LEVEL, SUSTAIN, ATTACK, BLEND | — |
-| HUMP | overdrive com corcova de médios (clipa só acima de 720 Hz) | DRIVE, LEVEL, TONE | — |
-| CLEARCUT | overdrive transparente (limpo + clipado) | GAIN, TREBLE, VOLUME, BASS | HEADROOM LOW/HIGH |
-| GRIT | distorção de op-amp com diodos para a terra | DIST, FILTER, VOLUME | CLASSIC/MODERN |
+| HUMP | overdrive com corcova de médios (clipa só acima de 720 Hz); par de diodos na realimentação com o 51 pF resolvido como EDO (trapezoidal) | DRIVE, LEVEL, TONE | — |
+| CLEARCUT | overdrive transparente (limpo + clipado; germânio para a terra, lei de Shockley) | GAIN, TREBLE, VOLUME, BASS | HEADROOM LOW/HIGH |
+| GRIT | distorção de op-amp com 1k + diodos para a terra (1N914 ou LED, lei de Shockley) | DIST, FILTER, VOLUME | CLASSIC/MODERN |
 | WOOLLY | fuzz de dois transistores (redondo) | VOLUME, FUZZ | GE/SI |
 | QUACK | wah (o pedal arrasta para cima/baixo) | PEDAL, Q, RANGE | PEDAL/AUTO |
 | SWIRL | phaser de 4 estágios | SPEED, FEEDBACK | VINTAGE/MODERN |
@@ -45,7 +45,10 @@ NOISE GATE (THRESHOLD, RELEASE), AMP, CAB e OUTPUT com medidores.
 BLONDE 65 (clean americano), CHIME 30 (classe A), PLEX 68 (crunch britânico), CITRUS (britânico encorpado),
 IRON HG (high-gain moderno). GAIN, BASS, MID, TREBLE, PRESENCE, MASTER, CLEAN/DIRTY. CAB 1x12 OPEN / 2x12 / 4x12,
 mic DYN/RIBBON, MIC POS (centro → borda), DISTANCE (perto → longe). BASS/MID/TREBLE são o tone stack de cada amp,
-entre o pré e a potência; o CAB é uma resposta de impulso gerada da curva do falante, sem latência. AMP + CAB tem
+entre o pré e a potência; cada degrau de válvula tem a polarização que anda com a corrente de grade, e o power vê a
+impedância do falante (ressonância + bobina). O CAB é uma resposta de impulso de 16 ms gerada da curva do falante
+(fase mínima, sem latência) com os vizinhos da caixa, a traseira aberta, as ressonâncias internas e os vales de quebra do
+cone. Diodos: `Diodo`/`TabDiodo` em Dsp.h — a equação u + c·D(u) = y resolvida por Newton numa tabela no ajuste. AMP + CAB tem
 botão ON/OFF, para usar um amp de verdade.
 
 ## Presets de fábrica

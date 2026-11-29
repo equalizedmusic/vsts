@@ -227,6 +227,103 @@ inline float clip2 (float x) { return x / std::sqrt (1.0f + x * x); }
 inline float clip4 (float x) { const float x2 = x * x; return x / std::sqrt (std::sqrt (1.0f + x2 * x2)); }
 inline float tanAprox (float w) { const float w2 = w * w; return w * (1.0f + w2 * (0.33333f + w2 * 0.13333f)); }   // tan(w), w < 0,4
 
+// --------------------------------------------------------------------------------------------------------------
+// diodos de verdade (0.3.0). Até aqui os drives usavam curvas algébricas fixas (clip2/clip4): o formato do joelho é
+// parecido, mas a lei do diodo é exponencial (Shockley, i = Is·(e^(v/nVt) − 1)) e a curva algébrica põe harmônicos
+// altos demais e iguais em qualquer dinâmica — o "sintético". Agora o diodo é resolvido como no circuito. Cada diodo
+// é dado pela tensão a 1 mA (vk) e pela inclinação nVt; o par nunca é idêntico (desc = descasamento, ~3–5%: o traço
+// de 2º harmônico de um pedal real).
+// Os dois casos (diodo para a terra e diodo na realimentação, já discretizado) caem na mesma equação
+// u + c·D(u) = y. Ela é resolvida por Newton (em double) numa TABELA na hora de ajustar e, por amostra, só se
+// consulta a tabela (indexada em log de y, onde a solução é quase reta): exata e ~4x mais leve que Newton por amostra.
+
+struct Diodo   // par antiparalelo (descasado): corrente normalizada D(v) = e^(v/a) − e^(−v/b)
+{
+    double a = 0.045, b = 0.045, is = 2.5e-9;   // a, b = nVt de cada lado; is = corrente de saturação (A)
+    void set (float vk, float nvt, float desc)
+    {
+        a = nvt * (1.0 + desc); b = nvt * (1.0 - desc);
+        is = 1e-3 * std::exp (-(double) vk / nvt);   // o que dá 1 mA em vk
+    }
+};
+
+struct TabDiodo   // u(y) com u + c·D(u) = y
+{
+    // índice = log2 "por partes" de (1 + |y|/r0), lido direto dos bits do float (expoente + mantissa, sem divisão
+    // nem log); a tabela é montada no mesmo mapeamento, então a consulta continua exata (só a interpolação linear)
+    static constexpr int M = 2048;
+    static constexpr float S = 21.0f, r0 = 0.002f;   // até y ≈ 4000
+    float pos[M + 1] {}, neg[M + 1] {};
+    static double yDe (double s) { const double e = std::floor (s); return r0 * (std::ldexp (1.0 + (s - e), (int) e) - 1.0); }
+    void build (const Diodo& dd, double c)
+    {
+        for (int lado = 0; lado < 2; ++lado)
+        {
+            float* t = lado == 0 ? pos : neg; const double sg = lado == 0 ? 1.0 : -1.0; double u = 0.0;
+            for (int j = 0; j <= M; ++j)
+            {
+                const double y = sg * yDe ((double) j * S / M);
+                for (int it = 0; it < 50; ++it)
+                {
+                    const double ea = std::exp (std::min (u / dd.a, 60.0)), eb = std::exp (std::min (-u / dd.b, 60.0));
+                    const double h = u + c * (ea - eb) - y, step = h / (1.0 + c * (ea / dd.a + eb / dd.b));
+                    u -= std::max (-0.05, std::min (0.05, step));
+                    if (std::abs (step) < 1e-9) break;
+                }
+                t[j] = (float) u;
+            }
+        }
+    }
+    float eval (float y) const
+    {
+        const float* t = y >= 0.0f ? pos : neg;
+        const float X = 1.0f + std::abs (y) * (1.0f / r0);
+        int32_t bits; std::memcpy (&bits, &X, 4);
+        const float f = std::min ((float) (bits - 0x3F800000) * ((float) M / (S * 8388608.0f)), (float) M - 0.001f);
+        const int i = (int) f; const float fr = f - (float) i;
+        return t[i] + (t[i + 1] - t[i]) * fr;
+    }
+};
+
+// diodos para a terra depois de um resistor R (RAT, Klon, DS-1): x = v + R·Is·D(v). Sem memória, mas com o joelho
+// exponencial do diodo e o resistor em série (que deixa a "parede" subir devagar com mais ganho).
+struct ClipTerra
+{
+    Diodo dd; TabDiodo tab;
+    void set (float r, float vk, float nvt, float desc) { dd.set (vk, nvt, desc); tab.build (dd, r * dd.is); }
+    void reset() {}
+    float process (float x) const { return tab.eval (x); }
+};
+
+// diodos NA REALIMENTAÇÃO de um op-amp não inversor, com capacitor e resistor em paralelo (Tube Screamer; e os
+// transistores do MAMMOTH com o par coletor-base): C·dv/dt = i − v/R − Is·D(v), i = a corrente que entra pela malha
+// de terra. O capacitor faz o agudo clipar menos que o grave — o "macio" do TS, que a curva fixa não tem.
+// Trapezoidal: (1 + kr)·u + kd·D(u) = rhs ⇒ u + c·D(u) = y com c = kd/(1+kr), y = rhs/(1+kr).
+struct ClipRealim
+{
+    Diodo dd; TabDiodo tab; double fsC = 48000, cap = 1e-10; float kx = 0, kr = 0, kd = 0, inv = 1, v = 0, ip = 0, dTerm = 0, krTab = -1;
+    void set (double fs, double r, double c, float vk, float nvt, float desc)
+    {
+        dd.set (vk, nvt, desc); fsC = fs; cap = c;
+        const double T = 1.0 / fs;
+        kx = (float) (T / (2 * c)); kd = (float) (T / (2 * c) * dd.is); krTab = -1; setR (fs, r, c);
+    }
+    void setR (double fs, double r, double c)   // R mudou (DRIVE): a tabela só é refeita se kr andou o bastante
+    {
+        kr = (float) (1.0 / fs / (2 * r * c)); inv = 1.0f / (1.0f + kr);
+        // a tabela só depende de c = kd/(1+kr), que varia < 5% no curso todo do DRIVE; o ganho linear (inv) é exato
+        if (std::abs (kr - krTab) > 0.005f * (1.0f + kr)) { krTab = kr; tab.build (dd, (double) kd / (1.0 + kr)); }
+    }
+    void reset() { v = ip = dTerm = 0.0f; }
+    float process (float i)   // i em ampères; devolve a tensão nos diodos
+    {
+        const float rhs = v + kx * (i + ip) - kr * v - dTerm;
+        const float u = tab.eval (rhs * inv);
+        dTerm = rhs - u * (1.0f + kr);   // kd·D(u): sai da própria equação, sem recalcular o exponencial
+        v = u; ip = i; return u;
+    }
+};
+
 // trilho de saída do pedal (depois do tom e do volume) NO oversampling. Até a 0.1.5 ele rodava na taxa do DAW: com o
 // volume do pedal alto o trilho clipava duro ali e dobrava (aliasing) — o "downsampler" que ia e voltava com a
 // palhetada, igual em HQ (só 39 dB abaixo no TONY IOMI). Aqui: x já com o ganho; sai trilho(x) sem dobra.
@@ -363,10 +460,15 @@ using SquashPedal = Dual<SquashCore>;
 // ativo de agudo.
 struct HumpCore
 {
-    double fs = 48000; Oversampler os; TrilhoOS tr; OnePole hpIn, lpClip, toneLp; DcBlock dc; float dAtual = -1, ganho = 12;
+    double fs = 48000; Oversampler os; TrilhoOS tr; OnePole hpIn, toneLp; DcBlock dc; ClipRealim clip; float dAtual = -1;
     Ramp drive, lvl, tone;
-    void prepare (double s, int f) { fs = s; os.fator = f; tr.prepare (f); hpIn.set (720, fs * f); toneLp.set (723, fs); dc.set (fs); dAtual = -1; reset(); }
-    void reset() { os.reset(); tr.reset(); hpIn.reset(); lpClip.reset(); toneLp.reset(); dc.reset(); }
+    void prepare (double s, int f)
+    {
+        fs = s; os.fator = f; tr.prepare (f); hpIn.set (720, fs * f); toneLp.set (723, fs); dc.set (fs); dAtual = -1;
+        clip.set (fs * f, 51e3, 51e-12, 0.58f, 0.045f, 0.03f);   // par de 1N914 (descasado 3%) na realimentação
+        reset();
+    }
+    void reset() { os.reset(); tr.reset(); hpIn.reset(); toneLp.reset(); dc.reset(); clip.reset(); }
     void set (const Ctl& c) { drive.set (c.k[0]); lvl.set (dbToGain (lerp (-24.0f, 10.0f, c.k[1]))); tone.set (c.k[2]); }
     void process (float* x, int n)
     {
@@ -374,23 +476,20 @@ struct HumpCore
         if (std::abs (d - dAtual) > 0.001f)
         {
             dAtual = d;
-            const double r = 51e3 + 500e3 * (double) (d * d);
-            ganho = (float) (r / 4.7e3);
-            lpClip.set (1.0 / (2 * pi * r * 51e-12), fs * os.fator);
+            clip.setR (fs * os.fator, 51e3 + 500e3 * (double) (d * d), 51e-12);   // 51k + DRIVE (500k log) ∥ 51 pF ∥ diodos
         }
-        constexpr float vd = 0.5500000000000000321409f;   // queda do par de silício
         const int m = os.up (x, n);
         for (int i = 0; i < m; ++i)
         {
             const float v = os.buf[i];
-            os.buf[i] = v + vd * clip2 (lpClip.lp (hpIn.hp (v)) * ganho / vd);
+            os.buf[i] = v + clip.process (hpIn.hp (v) * (1.0f / 4.7e3f));   // corrente pela malha 4,7k + 47 nF
         }
         os.down (x, n);
         for (int i = 0; i < n; ++i)
         {
             const float lo = toneLp.lp (x[i]), hi = x[i] - lo;
             const float y = lo + hi * lerp (0.06f, 1.2f, t);
-            x[i] = dc.process (y) * g * 0.8f;
+            x[i] = dc.process (y) * g * 1.09f;   // 0.3.0: o diodo físico entrega ~2,7 dB menos que a curva antiga
         }
         tr.process (x, n);
     }
@@ -403,13 +502,17 @@ using HumpPedal = Dual<HumpCore>;
 struct ClearCore
 {
     double fs = 48000; Oversampler os; TrilhoOS trl; OnePole hpIn; Biquad treble, bass, bump; DcBlock dc;
-    Ramp gain, vol; float clipLvl = 0.3f; float tr = -1, ba = -1;
-    void prepare (double s, int f) { fs = s; os.fator = f; trl.prepare (f); hpIn.set (160, fs * f); bump.peak (1000, 0.6, 3.0, fs * f); dc.set (fs); tr = ba = -1; reset(); }
-    void reset() { os.reset(); trl.reset(); hpIn.reset(); treble.reset(); bass.reset(); bump.reset(); dc.reset(); }
+    Ramp gain, vol; ClipTerra clip; int modo = -1; float tr = -1, ba = -1;
+    void prepare (double s, int f) { fs = s; os.fator = f; trl.prepare (f); hpIn.set (160, fs * f); bump.peak (1000, 0.6, 3.0, fs * f); dc.set (fs); tr = ba = -1; modo = -1; reset(); }
+    void reset() { os.reset(); trl.reset(); hpIn.reset(); treble.reset(); bass.reset(); bump.reset(); dc.reset(); clip.reset(); }
     void set (const Ctl& c)
     {
         gain.set (c.k[0]); vol.set (dbToGain (lerp (-20.0f, 12.0f, c.k[2])));
-        clipLvl = c.sw == 0 ? 0.28f : 0.55f;
+        if (c.sw != modo)   // LOW: par de germânio (1N34A) para a terra; HIGH: dois em série de cada lado (o dobro de folga)
+        {
+            modo = c.sw;
+            if (modo == 0) clip.set (1e3f, 0.30f, 0.040f, 0.03f); else clip.set (1e3f, 0.58f, 0.078f, 0.02f);
+        }
         if (std::abs (c.k[1] - tr) > 0.002f) { tr = c.k[1]; treble.highShelf (2200, lerp (-9.0f, 8.0f, tr), fs); }
         if (std::abs (c.k[3] - ba) > 0.002f) { ba = c.k[3]; bass.lowShelf (180, lerp (-8.0f, 8.0f, ba), fs); }
     }
@@ -422,7 +525,8 @@ struct ClearCore
         for (int i = 0; i < m; ++i)
         {
             const float s = os.buf[i];
-            const float c = clipLvl * clip4 (bump.process (hpIn.hp (s)) * ganho / clipLvl);
+            const float a = bump.process (hpIn.hp (s)) * ganho;
+            const float c = 0.9f * clip.process (8.0f * tanhA (a * 0.125f));   // op-amp em 18 V (bomba de carga) e os diodos
             os.buf[i] = s * limpo + c * sujo;
         }
         os.down (x, n);
@@ -439,7 +543,7 @@ using ClearPedal = Dual<ClearCore>;
 // 1,5k + 100k·pot com 3,3 nF (32 kHz a 475 Hz).
 struct GritCore
 {
-    double fs = 48000; Oversampler os; TrilhoOS tr; OnePole hp1, h60, h1539, slew, filtro, banda; DcBlock dc; Ramp dist, vol; float fAtual = -1, dAtual = -1; int modo = -1;
+    double fs = 48000; Oversampler os; TrilhoOS tr; OnePole hp1, h60, h1539, slew, filtro, banda; DcBlock dc; ClipTerra clip; Ramp dist, vol; float fAtual = -1, dAtual = -1; int modo = -1;
     float gMed = 0, gAlto = 0;
     void prepare (double s, int f)
     {
@@ -447,11 +551,15 @@ struct GritCore
         h60.set (1.0 / (2 * pi * 560.0 * 4.7e-6), fs * f); banda.set (16000.0, fs * f); h1539.set (1.0 / (2 * pi * 47.0 * 2.2e-6), fs * f);
         reset();
     }
-    void reset() { os.reset(); tr.reset(); banda.reset(); hp1.reset(); h60.reset(); h1539.reset(); slew.reset(); filtro.reset(); dc.reset(); }
+    void reset() { os.reset(); tr.reset(); banda.reset(); hp1.reset(); h60.reset(); h1539.reset(); slew.reset(); filtro.reset(); dc.reset(); clip.reset(); }
     void set (const Ctl& c)
     {
         dist.set (c.k[0]); vol.set (dbToGain (lerp (-30.0f, 8.0f, c.k[2])));
-        if (c.sw != modo) { modo = c.sw; hp1.set (modo == 0 ? 30.0 : 160.0, fs * os.fator); }
+        if (c.sw != modo)
+        {
+            modo = c.sw; hp1.set (modo == 0 ? 30.0 : 160.0, fs * os.fator);
+            if (modo == 0) clip.set (1e3f, 0.58f, 0.045f, 0.03f); else clip.set (1e3f, 1.45f, 0.055f, 0.04f);
+        }
         if (std::abs (c.k[1] - fAtual) > 0.002f) { fAtual = c.k[1]; filtro.set (1.0 / (2 * pi * (1500.0 + 100e3 * fAtual) * 3.3e-9), fs); }
     }
     void process (float* x, int n)
@@ -464,7 +572,7 @@ struct GritCore
             gMed = (float) (r / 560.0); gAlto = (float) (r / 47.0);
             slew.set (std::max (1800.0, 1.0e6 / (1.0 + gMed + gAlto)), fs * os.fator);
         }
-        const float vd = modo == 0 ? 0.55f : 1.3f, comp = modo == 0 ? 1.0f : 0.55f;
+        const float comp = modo == 0 ? 0.89f : 0.45f;   // nível igual ao da 0.2 (o 1k + diodo sobe ~1 dB)
         const int m = os.up (x, n);
         for (int i = 0; i < m; ++i)
         {
@@ -472,7 +580,7 @@ struct GritCore
             float a = s + gMed * h60.hp (s) + gAlto * h1539.hp (s);
             a = banda.lp (4.0f * tanhA (slew.lp (a) * 0.25f));          // trilhos de 9 V do op-amp; a saída não tem quina
                                                                          // (banda do LM308): a quadrada dobrava mesmo em 8x
-            os.buf[i] = vd * (modo == 0 ? clip4 (a / vd) : clip2 (a / vd)) * comp;
+            os.buf[i] = clip.process (a) * comp;                         // 1k e o par para a terra (1N914 ou LED)
         }
         os.down (x, n);
         for (int i = 0; i < n; ++i) x[i] = dc.process (filtro.lp (x[i])) * v;
@@ -527,35 +635,34 @@ using WoollyPedal = Dual<WoollyCore>;
 // no meio dá o vale de ~-9 dB em ~900 Hz (o médio cavado). Q4 recupera o nível que o tom tira. FLAT devolve o médio.
 struct MammothCore
 {
-    double fs = 48000; Oversampler os; TrilhoOS tr; OnePole hpIn, hp2, hp3, lp2, lp3, pos2, pos3, toneLp, toneHp; Biquad meio; DcBlock dc, dc2;
-    Ramp vol, sus, tone; int modo = 0;
+    double fs = 48000; Oversampler os; TrilhoOS tr; OnePole hpIn, hp2, hp3, pos2, pos3, toneLp, toneHp; Biquad meio; DcBlock dc, dc2;
+    ClipRealim q2, q3; Ramp vol, sus, tone; int modo = 0;
     void prepare (double s, int f)
     {
         fs = s; os.fator = f; tr.prepare (f); const double fo = fs * f;
         hpIn.set (25, fo); hp2.set (70, fo); hp3.set (70, fo);
-        lp2.set (1.0 / (2 * pi * 100e3 * 470e-12), fo); lp3.set (1.0 / (2 * pi * 100e3 * 470e-12), fo);
+        // Q2/Q3: 100k ∥ 470 pF ∥ par de 1N4148 entre coletor e base; os dois pares de pedal nunca são iguais
+        q2.set (fo, 100e3, 470e-12, 0.58f, 0.045f, 0.05f); q3.set (fo, 100e3, 470e-12, 0.58f, 0.045f, -0.04f);
         pos2.set (9000, fo); pos3.set (9000, fo);
         toneLp.set (1.0 / (2 * pi * 39e3 * 10e-9), fs); toneHp.set (1.0 / (2 * pi * 22e3 * 4e-9), fs);
         const double w = Biquad::w0 (900, fs), al = std::sin (w) / (2 * 0.6);   // passa-banda de ganho 1 no centro (RBJ)
         meio.norm (al, 0, -al, 1 + al, -2 * std::cos (w), 1 - al);
         dc.set (fo); dc2.set (fs); reset();
     }
-    void reset() { os.reset(); tr.reset(); hpIn.reset(); hp2.reset(); hp3.reset(); lp2.reset(); lp3.reset(); pos2.reset(); pos3.reset(); toneLp.reset(); toneHp.reset(); meio.reset(); dc.reset(); dc2.reset(); }
+    void reset() { os.reset(); tr.reset(); hpIn.reset(); hp2.reset(); hp3.reset(); q2.reset(); q3.reset(); pos2.reset(); pos3.reset(); toneLp.reset(); toneHp.reset(); meio.reset(); dc.reset(); dc2.reset(); }
     void set (const Ctl& c) { vol.set (dbToGain (lerp (-30.0f, 8.0f, c.k[0]))); tone.set (c.k[1]); sus.set (c.k[2]); modo = c.sw; }
-    // um estágio Q2/Q3: transistor inversor com os diodos coletor-base. O transistor puxa um pouco mais de um lado
-    // (assimetria leve: um traço de 2º harmônico).
-    static float estagio (float u) { return u > 0.0f ? 0.58f * tanhA (u / 0.58f) : -0.64f * clip2 (-u / 0.64f); }
     void process (float* x, int n)
     {
         const float v = vol.next(), t = tone.next(), su = sus.next();
         const float g1 = dbToGain (lerp (-8.0f, 26.0f, su * (2.0f - su)));   // Q1 + SUSTAIN (pot log no circuito)
-        constexpr float G = 28.0f;                                           // ganho de Q2 e de Q3 (~29 dB cada)
+        constexpr float gin = 1.0f / 3.6e3f;   // corrente de base: ganho de Q2/Q3 = 100k / 3,6k (~29 dB cada); dois
+                                               // inversores seguidos: o sinal volta à fase original
         const int m = os.up (x, n);
         for (int i = 0; i < m; ++i)
         {
             float s = hpIn.hp (os.buf[i]) * g1;
-            s = pos2.lp (estagio (lp2.lp (hp2.hp (s)) * G));
-            s = pos3.lp (estagio (lp3.lp (hp3.hp (s)) * G));
+            s = pos2.lp (q2.process (hp2.hp (s) * gin));
+            s = pos3.lp (q3.process (hp3.hp (s) * gin));
             os.buf[i] = dc.process (s);
         }
         os.down (x, n);
@@ -563,7 +670,7 @@ struct MammothCore
         for (int i = 0; i < n; ++i)
         {
             const float y = (1.0f - t) * toneLp.lp (x[i]) + t * toneHp.hp (x[i]) + fl * meio.process (x[i]);
-            x[i] = dc2.process (y) * v;   // Q4: recupera o que o tom tira
+            x[i] = dc2.process (y) * v * 1.27f;   // Q4: recupera o que o tom tira (0.3.0: +2 dB, o nível de antes)
         }
         tr.process (x, n);
     }
@@ -1124,13 +1231,22 @@ struct AmpCore
 {
     double fs = 48000; Oversampler os; int modelo = -1, canal = -1; int fator = 2;
     OnePole hpIn, hpEst[3], lpEst[3], hpCat[3]; Biquad brilho; DcBlock dcEst[3];
-    ToneStack stack; double stackNorm = 1.0; Biquad pres, hpOut; float sag = 0, sagK = 0.0004f;
+    ToneStack stack; double stackNorm = 1.0; Biquad pres, hpOut, falRes, falAlto; float sag = 0, sagK = 0.0004f;
+    float grade[3] {}, gAtk = 0.01f, gRel = 0.001f;
     float k[6] { -1, -1, -1, -1, -1, -1 }; Ramp pre, master;
-    void prepare (double s, int f) { fs = s; fator = f; os.fator = f; modelo = canal = -1; for (auto& v : k) v = -1; sagK = (float) (1.0 - std::exp (-1.0 / (0.05 * fs * f))); reset(); }
+    void prepare (double s, int f)
+    {
+        fs = s; fator = f; os.fator = f; modelo = canal = -1; for (auto& v : k) v = -1;
+        const double fo = fs * f;
+        sagK = (float) (1.0 - std::exp (-1.0 / (0.05 * fo)));
+        gAtk = (float) (1.0 - std::exp (-4.0 / (0.0004 * fo)));   // corrente de grade carrega o capacitor de acoplamento rápido
+        gRel = (float) (1.0 - std::exp (-4.0 / (0.022 * fo)));    // e ele descarrega pelo resistor de grade (1M · 22 nF); passo de 4 amostras
+        reset();
+    }
     void reset()
     {
-        os.reset(); hpIn.reset(); brilho.reset(); stack.reset(); pres.reset(); hpOut.reset(); sag = 0;
-        for (int i = 0; i < 3; ++i) { hpEst[i].reset(); lpEst[i].reset(); dcEst[i].reset(); hpCat[i].reset(); }
+        os.reset(); hpIn.reset(); brilho.reset(); stack.reset(); pres.reset(); hpOut.reset(); falRes.reset(); falAlto.reset(); sag = 0;
+        for (int i = 0; i < 3; ++i) { hpEst[i].reset(); lpEst[i].reset(); dcEst[i].reset(); hpCat[i].reset(); grade[i] = 0; }
     }
     void set (int m, int ch, const float* kn)   // kn: GAIN BASS MID TREBLE PRESENCE MASTER (0..1)
     {
@@ -1148,6 +1264,14 @@ struct AmpCore
                 hpCat[i].set (std::max (10.0f, catodoAmp (m)), fo);
             }
             hpOut.highPass (45, 0.7, fs);
+            // o power de válvula tem impedância de saída alta: a tensão no falante segue a impedância dele — o pico da
+            // ressonância do cone (~100 Hz, o "tum" do palm mute) e a subida da bobina nos agudos. Quanto menos
+            // realimentação negativa o amp tem, mais forte (o CHIME não tem nenhuma).
+            {
+                static const float res[numAmps][3] = { { 95, 3.0f, 1.5f }, { 105, 6.0f, 4.0f }, { 100, 4.5f, 3.0f }, { 90, 4.5f, 2.5f }, { 85, 3.5f, 2.0f } };
+                const auto& r = res[std::clamp (m, 0, (int) numAmps - 1)];
+                falRes.peak (r[0], 1.8, r[1], fs); falAlto.highShelf (4000, r[2], fs, 0.6);
+            }
             if (trocouModelo)   // nível do stack com os knobs no meio = 0 dB em 700 Hz
                 stackNorm = 1.0 / std::max (1e-6, ToneStack::magnitude (stackAmp (m), 0.5, 0.5, ToneStack::taperLog (0.5), 700.0));
         }
@@ -1181,7 +1305,15 @@ struct AmpCore
             {
                 if (e > 0) s *= 2.4f;
                 if (temCatodo) s = 0.35f * s + 0.65f * hpCat[e].hp (s);   // catodo parcialmente desviado: grave com menos ganho
-                s = triodo (s + 0.08f);
+                // polarização que anda: quando a grade fica positiva ela puxa corrente, carrega o capacitor de
+                // acoplamento e a válvula se polariza mais para o corte; solta devagar. É o "abre" da nota forte e o
+                // engasgo do amp no talo — o que um amp de verdade faz e uma curva fixa não.
+                if ((i & 3) == 0)   // anda em décimos de ms: atualizar a cada 4 amostras do oversampling basta
+                {
+                    const float alvo = 0.22f * std::min (std::max (s - grade[e], 0.0f), 4.0f);
+                    grade[e] += (alvo - grade[e]) * (alvo > grade[e] ? gAtk : gRel);
+                }
+                s = triodo (s + 0.08f - grade[e]);
                 s = dcEst[e].process (s);
                 s = lpEst[e].lp (hpEst[e].hp (s));
             }
@@ -1194,7 +1326,7 @@ struct AmpCore
         }
         os.down (x, n);
         const float out = dbToGain (lerp (-30.0f, 0.0f, mk) + v.trim + (canal == 0 ? 7.0f : 0.0f));   // o canal limpo sai no nível do sujo
-        for (int i = 0; i < n; ++i) x[i] = hpOut.process (x[i]) * out;
+        for (int i = 0; i < n; ++i) x[i] = falAlto.process (falRes.process (hpOut.process (x[i]))) * out;
     }
 };
 
@@ -1266,11 +1398,76 @@ struct CabCore
         const double lf = std::log2 (std::max (fr, 1.0));
         const double w = clampf ((float) ((lf - std::log2 (900.0)) / (std::log2 (4000.0) - std::log2 (900.0))), 0.0f, 1.0f);
         d += w * (1.3 * std::sin (2 * pi * 5.3 * lf + qual) + 0.8 * std::sin (2 * pi * 11.7 * lf + 2.0 * qual) + 0.5 * std::sin (2 * pi * 23.1 * lf + 0.7 * qual));
+        // 0.3.0: a irregularidade fina de um falante medido vai além (300 Hz a 7 kHz, mais densa) e tem vales estreitos
+        // onde o cone quebra (partes dele andando ao contrário) — é o que faz a caixa soar "de madeira" e não "de filtro"
+        const double w2 = clampf ((float) ((lf - std::log2 (300.0)) / 2.0), 0.0f, 1.0f) * clampf ((float) ((std::log2 (7500.0) - lf) / 0.7), 0.0f, 1.0f);
+        d += w2 * (0.7 * std::sin (2 * pi * 37.3 * lf + 1.3 * qual) + 0.45 * std::sin (2 * pi * 61.9 * lf + 0.4 * qual));
+        static const double vale[3][2][3] = { { { 3900, 6.0, 0.10 }, { 6400, 4.0, 0.08 } },     // freq, dB, largura (oitavas)
+                                              { { 4400, 5.0, 0.09 }, { 2900, 3.0, 0.07 } },
+                                              { { 3400, 7.0, 0.10 }, { 5800, 5.0, 0.08 } } };
+        for (const auto& v : vale[std::clamp (qual, 0, 2)]) { const double o = (lf - std::log2 (v[0])) / v[2]; d -= v[1] * std::exp (-0.5 * o * o); }
         return std::max (d, -80.0);
+    }
+    // o que a curva de magnitude não carrega (fase e tempo): os outros falantes da caixa chegando ao microfone um pouco
+    // depois (o pente no médio-agudo que é a cara do 4x12), a onda de trás da caixa aberta voltando da parede
+    // (invertida e escura) e as ondas estacionárias dentro da caixa (ressonâncias estreitas que tocam uns ms).
+    // Nada disso pode mudar o equilíbrio largo da curva (que é o falante microfonado): os vizinhos entram só do médio
+    // para cima, cada ressonância é dosada por um alvo em dB e o projeta() devolve a energia de antes.
+    static std::complex<double> resposta (const std::vector<double>& h, double f, double fs)
+    {
+        std::complex<double> r = 0; const auto w = std::polar (1.0, -2 * pi * f / fs); std::complex<double> z = 1.0;
+        for (double v : h) { r += v * z; z *= w; }
+        return r;
+    }
+    static double energiaFaixa (const std::vector<double>& h, double fs)   // média de |H|² em 100 Hz–5 kHz (log)
+    {
+        double e = 0; for (int k = 0; k < 48; ++k) e += std::norm (resposta (h, 100.0 * std::pow (50.0, k / 47.0), fs));
+        return e / 48.0;
+    }
+    void acrescentaCaixa (std::vector<double>& h, int c) const
+    {
+        const int n = (int) h.size(); const std::vector<double> h0 = h;
+        auto vizinho = [&] (double atrasoMs, double ganho, double fhp, double flp)   // cópia atrasada só na faixa fhp..flp
+        {
+            const int d = (int) std::lround (atrasoMs * 1e-3 * fs); if (d <= 0 || d >= n) return;
+            const double al = std::exp (-2 * pi * flp / fs), ah = std::exp (-2 * pi * fhp / fs);
+            double l = 0, l2 = 0, hp = 0, xa = 0;
+            for (int i = 0; i + d < n; ++i)
+            {
+                const double x = h0[(size_t) i];
+                hp = ah * (hp + x - xa); xa = x;                 // passa-alta de 1ª ordem
+                l = (1 - al) * hp + al * l; l2 = (1 - al) * l + al * l2;   // passa-baixa de 2ª
+                h[(size_t) (i + d)] += ganho * l2;
+            }
+        };
+        auto modo = [&] (double f, double alvoDb, double decMs, double fase)   // ressonância que soma ~alvoDb em f
+        {
+            const double tau = decMs * 1e-3, k = std::exp (-1.0 / (tau * fs));
+            const double ref = std::abs (resposta (h0, f, fs)), amp = ref * (std::pow (10.0, alvoDb / 20.0) - 1.0) / (tau * fs * 0.5);
+            double env = amp;
+            for (int i = 0; i < n; ++i) { h[(size_t) i] += env * std::sin (2 * pi * f * i / fs + fase) * std::min (1.0, i / (0.0006 * fs)); env *= k; }
+        };
+        if (c == 0)        // 1x12 aberto: a traseira volta da parede (~75 cm) e o painel ressoa pouco
+        {
+            vizinho (2.2, -0.20, 120, 1400); vizinho (4.6, 0.08, 120, 900);
+            modo (310, 1.0, 6, 0.3);
+        }
+        else if (c == 1)   // 2x12 fechado: o vizinho a ~30 cm do microfone, ondas estacionárias da caixa
+        {
+            vizinho (0.36, 0.30, 700, 3200);
+            modo (245, 1.5, 10, 0.0); modo (520, 1.0, 7, 1.1);
+        }
+        else               // 4x12 fechado: três vizinhos (o pente), caixa grande
+        {
+            vizinho (0.31, 0.26, 600, 3000); vizinho (0.44, 0.24, 600, 2600); vizinho (0.58, 0.16, 600, 2200);
+            modo (205, 2.0, 12, 0.0); modo (430, 1.2, 9, 0.7); modo (690, 0.8, 6, 2.0);
+        }
+        const double g = std::sqrt (energiaFaixa (h0, fs) / std::max (1e-30, energiaFaixa (h, fs)));
+        for (auto& v : h) v *= g;
     }
     void projeta()
     {
-        taps = std::min (1024, std::max (64, (int) std::lround (0.009 * fs)));
+        taps = std::min (2048, std::max (64, (int) std::lround (0.016 * fs)));   // 0.3.0: 9 → 16 ms (a caixa toca, não só filtra)
         int N = 4096; while (N < taps * 8 || N < (int) (fs / 6.0)) N <<= 1;
         std::vector<std::complex<double>> a ((size_t) N);
         for (int c = 0; c < 3; ++c)
@@ -1288,16 +1485,19 @@ struct CabCore
             for (auto& x : a) x = std::exp (x);                      // espectro de fase mínima
             fftInPlace (a, true);
             fir[c].assign ((size_t) taps, 0.0f);
+            std::vector<double> h ((size_t) taps);
+            for (int i = 0; i < taps; ++i) h[(size_t) i] = a[(size_t) i].real();
+            {   // 0 dB em 1 kHz na curva do falante; os acréscimos da caixa devolvem a mesma energia (acrescentaCaixa)
+                const double g1 = 1.0 / std::max (1e-6, std::abs (resposta (h, 1000.0, fs)));
+                for (auto& v : h) v *= g1;
+            }
+            acrescentaCaixa (h, c);
             const int fade = taps / 4;
             for (int i = 0; i < taps; ++i)
             {
                 const double w = i < taps - fade ? 1.0 : 0.5 * (1.0 + std::cos (pi * (double) (i - (taps - fade)) / fade));
-                fir[c][(size_t) i] = (float) (a[(size_t) i].real() * w);
+                fir[c][(size_t) i] = (float) (h[(size_t) i] * w);
             }
-            // 0 dB em 1 kHz
-            std::complex<double> h1 = 0; for (int i = 0; i < taps; ++i) h1 += (double) fir[c][(size_t) i] * std::polar (1.0, -2 * pi * 1000.0 * i / fs);
-            const float g = (float) (1.0 / std::max (1e-6, std::abs (h1)));
-            for (auto& x : fir[c]) x *= g;
         }
         hist.assign ((size_t) taps * 2, 0.0f); hp = 0;
     }

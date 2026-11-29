@@ -20,7 +20,20 @@ Para lançar uma versão nova, escreva a seção nova AQUI EM CIMA, no mesmo com
   original, e a saturação suave do chip. O chorus fica mais quente e mais redondo, sem o chiado de agudo.
 - Dois presets novos: **J MASKIS** (MAMMOTH no talo num limpo alto) e **THIN LIZZI** (guitarras em terça com o
   BENDER em HARMONY).
-- Os outros pedais, os amps e os presets antigos soam iguais.
+- **Drives com diodos de verdade (HUMP, CLEARCUT, GRIT e MAMMOTH).** Até aqui a clipagem era uma curva fixa,
+  perfeitamente simétrica. Agora cada par de diodos segue a lei do diodo, com o resistor e o capacitor do circuito em
+  volta, e os dois diodos do par não são idênticos, como num pedal real. No HUMP o capacitor da realimentação faz o
+  agudo clipar menos que o grave, o que deixa o overdrive mais macio. O drive ganha o 2º harmônico que faltava e
+  responde mais à palhetada. O nível de cada pedal continua o mesmo.
+- **AMP mais vivo:** a polarização de cada válvula do pré agora se move com a nota forte (a grade puxa corrente e
+  carrega o capacitor de acoplamento). A nota abre e o amp "engasga" de leve no talo, como um amp de verdade. O power
+  agora conversa com o falante: o pico da ressonância do cone (o "tum" do palm mute) e a subida dos agudos da bobina,
+  mais forte nos amps com pouca realimentação, como o CHIME 30.
+- **CAB mais real:** a resposta da caixa passou de 9 para 16 ms e ganhou o que uma curva de frequência sozinha não
+  tem: os outros falantes da caixa chegando ao microfone um pouco depois (o pente de médios do 4x12), a onda de trás
+  da caixa aberta voltando da parede, as ressonâncias de dentro da caixa e os vales onde o cone quebra. O volume
+  continua o mesmo.
+- Os presets antigos continuam no mesmo volume. O timbre dos drives, do amp e do cab muda como descrito acima.
 
 ## 0.2.3 — 2026-11-26
 - **Ativação sem internet:** para o computador do estúdio que não fica na internet (ou nem tem placa de rede). Na tela

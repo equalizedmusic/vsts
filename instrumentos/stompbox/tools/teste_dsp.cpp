@@ -114,7 +114,8 @@ int main()
                 if (t == Echo) c.k[1] = std::min (v, 0.85f);
                 std::vector<float> R; const auto y = rodaPedal (t, c, gtr, &R);
                 const auto m = mede (y, (int) fs / 2), mr = mede (R, (int) fs / 2);
-                ok = ok && m.finito && mr.finito && m.pico < 4.6 && std::abs (m.dc) < 0.02;   // 0.1.6: trilho sem dobra passa ~1 dB do teto (Gibbs)
+                ok = ok && m.finito && mr.finito && m.pico < 4.8 && std::abs (m.dc) < 0.02;   // 0.1.6: trilho sem dobra passa ~1 dB do teto (Gibbs); 0.3.0: 4,6 → 4,8 — o CLEARCUT
+                                                                              // no máximo dá 4,76 (era 4,61) 2 ms após o ataque de ruído branco da guitarra sintética
                 pmax = std::max (pmax, m.pico); rmin = std::min (rmin, m.rms); rmax = std::max (rmax, m.rms);
             }
         // o "meio" (knobs em 5, chave 0) perto do nível de entrada
