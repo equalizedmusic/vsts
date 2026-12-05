@@ -1,0 +1,56 @@
+FLANELA 0.1.0 TESTE — Max for Live (Live 12.2 ou mais novo, Suite ou Standard com Max for Live)
+VERSÃO DE TESTE: sem licença e fora da loja. Não distribua.
+
+Dá o polimento final no set: confere se o que é MELÓDICO (voz, synth, baixo, pad, guitarra…) está no TOM e no
+TEMPO do projeto, e ajusta com um clique. Bateria e percussão ficam de fora sozinhas.
+
+ONDE ELE ENTRA NA LINHA DE LIMPEZA
+  VASSOURA  limpa os trechos vazios dos clips
+  RODO      nivela os clips (PEAK, RMS ou LUFS)
+  ESPANADOR organiza em grupos e cria os buses
+  FLANELA   tom e tempo no lugar   <- você está aqui
+
+======================================================================
+INSTALAR
+======================================================================
+Copie a pasta inteira (Flanela-0.1.0) para:
+  Windows: Documentos\Ableton\User Library\Presets\Audio Effects\Max Audio Effect\
+  Mac:     Music/Ableton/User Library/Presets/Audio Effects/Max Audio Effect/
+O Flanela.amxd e os arquivos .js PRECISAM ficar juntos na mesma pasta.
+No Live, arraste o Flanela.amxd para qualquer faixa de áudio (não no MASTER).
+
+======================================================================
+PASSO A PASSO
+======================================================================
+1. No Live, escolha a escala do projeto (botão Scale na barra de cima: tônica e escala, ex.: C Minor).
+   A FLANELA usa essa escala e o tempo do projeto. Trocou a escala? Clique SCAN de novo.
+2. Clique OPEN THE MAGIC e depois SCAN. Ela lê todas as faixas, arranjo e session.
+3. Cada clip aparece numa linha:
+     OK          no tom (e, no áudio, com WARP)
+     OUT OF KEY  MIDI com notas fora da escala, ou áudio que fica na escala transposto (mostra quanto: "-2 st")
+     TEMPO       clip de áudio sem WARP: não acompanha o tempo do projeto
+     UNSURE      leitura fraca (frase curta, muito ruído, melodia cromática): só avisa
+     NO PITCH    som sem nota definida (ruído, textura)
+     CHECK       o Live estica o clip 2x ou pela metade: confira se o tempo foi lido pela metade/dobro
+4. FIX no clip ajusta só ele. FIX ALL ajusta todos os vermelhos (amarelos só no clique do clip).
+     MIDI:  cada nota fora vai para a nota da escala mais próxima (empate: para baixo). Notas mutadas não mexem.
+     ÁUDIO: muda o Transpose do clip. Se o clip está sem WARP, liga o WARP antes.
+     TEMPO FIX ON (padrão): o FIX também liga o WARP dos clips de áudio que estão sem. OFF: só mexe no tom.
+5. UNDO volta tudo o que o FIX mexeu desde que o device abriu (notas, Transpose e WARP).
+   O Ctrl+Z do Live também funciona, um passo por mudança.
+
+FICAM DE FORA SOZINHAS (chave IN/OUT na frente do nome muda isso)
+  - faixa com Drum Rack;
+  - faixa com nome de bateria, percussão ou ruído: kick, bumbo, drum, bateria, snare, caixa, clap, hat, ride, crash,
+    prato, perc, shaker, conga, bongo, tom, rim, break, groove, top loop, riser, noise, sweep, impact, whoosh, foley…
+  Clique IN/OUT para incluir ou tirar uma faixa à mão.
+
+======================================================================
+O QUE TESTAR NESTA VERSÃO (me conte o que viu)
+======================================================================
+- Se a escala do Live aparece certa na janela (teclado + nome).
+- MIDI: se a contagem de notas fora bate e se o FIX muda as notas (e o UNDO volta).
+- ÁUDIO: se a leitura de tom acerta nos seus samples de voz/synth/pad (verde/vermelho/amarelo) e se o
+  Transpose sugerido faz sentido de ouvido.
+- Clip sem WARP: se o FIX liga o WARP e o clip continua no lugar.
+- O log fica em FLANELA-log.txt, na pasta do device. Se algo der errado, me mande esse arquivo.

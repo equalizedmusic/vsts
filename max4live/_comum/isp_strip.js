@@ -118,6 +118,20 @@ function desenhaDesenrola(x, top, bot) {
 	for (var t = 4; t < 26; t += 6) { mgraphics.move_to(x + t, bot - 6); mgraphics.line_to(x + t, bot); mgraphics.stroke(); }
 }
 
+// FLANELA: pano amarelo com barra costurada laranja, de pé sobre as faixas (antes: ondas tortas; depois: alinhadas)
+function desenhaFlanela(x, top, bot) {
+	var mid = (top + bot) / 2, w = 34, h = bot - top;
+	caixaR(x - w / 2 + 4, top + 4, w, h, 6, [0, 0, 0], 0.35);
+	caixaR(x - w / 2, top, w, h, 6, DEV.cor);
+	rgb(0.85, 0.62, 0.08, 0.4); mgraphics.set_line_width(1);
+	for (var yy = top + 6; yy < bot - 4; yy += 5) { mgraphics.move_to(x - w / 2 + 4, yy); mgraphics.line_to(x + w / 2 - 4, yy); }
+	mgraphics.stroke();
+	rgb(0.93, 0.42, 0.10); mgraphics.set_line_width(2);
+	mgraphics.rectangle_rounded(x - w / 2 + 3, top + 3, w - 6, h - 6, 4, 4); mgraphics.stroke();
+	rgb(1, 1, 1, 0.25); mgraphics.rectangle_rounded(x - w / 2 + 6, top + 5, w / 3, h - 10, 3, 3); mgraphics.fill();
+	for (var k = 0; k < 10; k++) { var sy = top + 6 + ((k * 23) % (h - 12)), sx = x + w / 2 + 6 + (k % 3) * 5; rgb(1, 1, 0.85, 0.75); mgraphics.move_to(sx - 3, sy); mgraphics.line_to(sx + 3, sy); mgraphics.move_to(sx, sy - 3); mgraphics.line_to(sx, sy + 3); mgraphics.stroke(); }
+}
+
 function paint() {
 	var W = box.rect[2] - box.rect[0], H = box.rect[3] - box.rect[1];
 	var AC = DEV.cor;
@@ -138,6 +152,7 @@ function paint() {
 		ondas(xm + 14, sx1 - 6, cy, lh / 2 - 2, 1, coresDepois[i], 11 + i * 7);
 	}
 	if (DEV.tipo == "espanador") desenhaEspanador(xm, sy - 6, sy + lh * 3 + 4);
+	else if (DEV.tipo == "flanela") desenhaFlanela(xm, sy - 6, sy + lh * 3 + 4);
 	else if (DEV.tipo == "desenrola") desenhaDesenrola(xm, sy - 6, sy + lh * 3 + 4);
 	else if (DEV.tipo == "rodo") {
 		rgbv(AC, 0.5); mgraphics.set_line_width(1);
